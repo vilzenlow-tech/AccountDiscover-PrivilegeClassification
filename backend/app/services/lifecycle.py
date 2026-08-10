@@ -11,6 +11,7 @@ import fnmatch
 from typing import Any
 
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.account import Account
 from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule
@@ -203,10 +204,23 @@ def record_lifecycle_events(
     counts: dict[str, int] = {}
 
     def emit(event_type, account, key, *, disposition, previous_name=None, rule_id=None):
+        account_id = getattr(account, "id", None)
+        if job_target_id is not None and account_id is not None:
+            exists = (
+                db.query(AccountLifecycleEvent.id)
+                .filter(
+                    AccountLifecycleEvent.job_target_id == job_target_id,
+                    AccountLifecycleEvent.account_id == account_id,
+                    AccountLifecycleEvent.event_type == event_type,
+                )
+                .first()
+            )
+            if exists is not None:
+                return
         privileged = account.privilege_classification in PRIVILEGED_CLASSES
         db.add(
             AccountLifecycleEvent(
-                account_id=getattr(account, "id", None),
+                account_id=account_id,
                 asset_id=asset.id,
                 account_name=key[0],
                 previous_account_name=previous_name,
@@ -256,7 +270,17 @@ def record_lifecycle_events(
         detect_renames=detect_renames,
     )
 
-    rules = _active_rules(db)
+    try:
+        rules = _active_rules(db)
+    except SQLAlchemyError:
+        # A database error can leave a PostgreSQL transaction unusable. Do not
+        # conceal it by continuing toward an event write that cannot persist.
+        raise
+    except Exception:
+        # Rule evaluation outages must fail toward visibility: created events
+        # remain pending rather than disappearing with the suppression system.
+        rules = []
+
     for key in sorted(diff.created):
         account = by_key[key]
         disposition = EventDisposition.pending
@@ -305,6 +329,18 @@ def record_lifecycle_events(
             disposition=EventDisposition.pending,
             previous_name=old_key[0],
         )
+        old = (
+            db.query(Account)
+            .filter(
+                Account.asset_id == asset.id,
+                Account.account_name == old_key[0],
+                Account.auth_source == old_key[1],
+            )
+            .first()
+        )
+        if old is not None:
+            old.lifecycle_state = "disappeared"
+        account.lifecycle_state = "present"
 
     if not probe_selection_active:
         for key in sorted(diff.disappeared):

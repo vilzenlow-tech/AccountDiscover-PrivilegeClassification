@@ -144,6 +144,12 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "account_id", "event_type", "detected_at", name="uq_lifecycle_event_idempotent"
         ),
+        sa.UniqueConstraint(
+            "job_target_id",
+            "account_id",
+            "event_type",
+            name="uq_lifecycle_event_scan_event",
+        ),
     )
     for col in (
         "account_id",

@@ -1,7 +1,9 @@
 """Guard behaviour for lifecycle recording and scan-path integration."""
+import uuid
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from app.collectors.base import CollectionResult
 from app.models.enums import (
@@ -208,6 +210,51 @@ def test_rename_detection_is_limited_to_full_windows_profiles(
     assert counts.get("renamed", 0) == expected_renames
 
 
+def test_rename_marks_old_row_gone_without_delayed_disappearance(db_session):
+    from app.models.account import Account
+    from app.models.account_lifecycle import AccountLifecycleEvent
+
+    old = Account(
+        asset_id=FakeAsset.id,
+        platform=Platform.windows,
+        source_type="windows_local",
+        account_name="old",
+        auth_source=AuthSource.local,
+        principal_type=PrincipalType.human,
+        enabled_status=EnabledStatus.enabled,
+        privilege_classification=PrivilegeClass.non_privileged,
+        native_id="SID-1",
+        discovered_at=NOW,
+    )
+    new = Account(
+        asset_id=FakeAsset.id,
+        platform=Platform.windows,
+        source_type="windows_local",
+        account_name="new",
+        auth_source=AuthSource.local,
+        principal_type=PrincipalType.human,
+        enabled_status=EnabledStatus.enabled,
+        privilege_classification=PrivilegeClass.non_privileged,
+        native_id="SID-1",
+        discovered_at=NOW,
+    )
+    db_session.add_all([old, new])
+    db_session.flush()
+
+    prior = PriorState(known={("old", AuthSource.local): "SID-1"}, previously_gone=set())
+    counts = _record(db_session, accounts=[new], prior=prior)
+
+    assert counts == {"renamed": 1}
+    assert old.lifecycle_state == "disappeared"
+    assert new.lifecycle_state == "present"
+
+    next_prior = load_prior_account_state(db_session, FakeAsset.id)
+    counts = _record(db_session, accounts=[new], prior=next_prior)
+
+    assert counts == {}
+    assert db_session.query(AccountLifecycleEvent).count() == 1
+
+
 def test_suppression_errors_fail_visible_as_pending(db_session, monkeypatch):
     from app.models.account_lifecycle import AccountLifecycleEvent
 
@@ -220,6 +267,50 @@ def test_suppression_errors_fail_visible_as_pending(db_session, monkeypatch):
     _record(db_session)
 
     assert db_session.query(AccountLifecycleEvent).one().disposition == EventDisposition.pending
+
+
+def test_rule_loading_errors_fail_visible_as_pending(db_session, monkeypatch):
+    from app.models.account_lifecycle import AccountLifecycleEvent
+
+    monkeypatch.setattr(
+        "app.services.lifecycle._active_rules",
+        lambda db: (_ for _ in ()).throw(RuntimeError("rules unavailable")),
+    )
+
+    _record(db_session)
+
+    assert db_session.query(AccountLifecycleEvent).one().disposition == EventDisposition.pending
+
+
+def test_repeated_recording_for_one_target_is_idempotent(db_session):
+    from app.models.account import Account
+    from app.models.account_lifecycle import AccountLifecycleEvent
+
+    account = Account(
+        asset_id=FakeAsset.id,
+        platform=Platform.windows,
+        source_type="windows_local",
+        account_name="alice",
+        auth_source=AuthSource.local,
+        principal_type=PrincipalType.human,
+        enabled_status=EnabledStatus.enabled,
+        privilege_classification=PrivilegeClass.non_privileged,
+        discovered_at=NOW,
+    )
+    db_session.add(account)
+    db_session.flush()
+    target_id = uuid.uuid4()
+    first = _record(db_session, accounts=[account], job_target_id=target_id)
+    second = _record(
+        db_session,
+        accounts=[account],
+        job_target_id=target_id,
+        now=NOW.replace(microsecond=1),
+    )
+
+    assert first == {"created": 1}
+    assert second == {}
+    assert db_session.query(AccountLifecycleEvent).count() == 1
 
 
 def test_prior_state_is_frozen_before_account_changes(db_session):
@@ -315,3 +406,94 @@ def test_successful_collection_records_only_after_target_is_success(db_session, 
     scan_service.run_target(db_session, target.id)
 
     assert db_session.get(DiscoveryJobTarget, target.id).stats["lifecycle"] == {"baseline": 0}
+
+
+def test_completed_target_is_claimed_once_and_not_recollected(db_session, monkeypatch):
+    from app.models.asset import Asset
+    from app.models.job import DiscoveryJob, DiscoveryJobTarget
+    from app.services import scan_service
+
+    asset = Asset(hostname="duplicate-delivery", platform=Platform.windows)
+    job = DiscoveryJob(scope_description="one", scope={"credential_mode": "asset"})
+    db_session.add_all([asset, job])
+    db_session.flush()
+    target = DiscoveryJobTarget(job_id=job.id, asset_id=asset.id, platform=asset.platform)
+    db_session.add(target)
+    db_session.flush()
+    collection_calls = []
+    recording_calls = []
+    class SuccessfulCollector:
+        def collect(self, target, credential):
+            collection_calls.append(target.asset_id)
+            return CollectionResult(platform=Platform.windows, probes=[], accounts=[])
+
+    monkeypatch.setattr(scan_service, "get_collector", lambda platform: SuccessfulCollector())
+    monkeypatch.setattr(scan_service, "_resolve_credential", lambda db, asset: None)
+    monkeypatch.setattr(scan_service, "_get_connector_options", lambda db, asset: {})
+    monkeypatch.setattr(scan_service, "_persist_raw", lambda *args, **kwargs: [])
+    monkeypatch.setattr(scan_service, "_upsert_accounts", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(scan_service, "_evaluate_and_write_findings", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        scan_service, "_generate_password_never_expires_findings", lambda *args, **kwargs: 0
+    )
+    monkeypatch.setattr(
+        scan_service, "record_lifecycle_events", lambda *args, **kwargs: recording_calls.append(1) or {}
+    )
+
+    scan_service.run_target(db_session, target.id)
+    scan_service.run_target(db_session, target.id)
+
+    assert collection_calls == [str(asset.id)]
+    assert recording_calls == [1]
+
+
+def test_queued_retry_of_failed_target_is_claimed_again(db_session, monkeypatch):
+    from app.models.asset import Asset
+    from app.models.job import DiscoveryJob, DiscoveryJobTarget
+    from app.services import scan_service
+
+    asset = Asset(hostname="retry-delivery", platform=Platform.windows)
+    job = DiscoveryJob(scope_description="one", scope={"credential_mode": "asset"})
+    db_session.add_all([asset, job])
+    db_session.flush()
+    target = DiscoveryJobTarget(job_id=job.id, asset_id=asset.id, platform=asset.platform)
+    db_session.add(target)
+    db_session.commit()
+    attempts = []
+    recordings = []
+    class RetryCollector:
+        def collect(self, target, credential):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("first attempt failed")
+            return CollectionResult(platform=Platform.windows, probes=[], accounts=[])
+
+    monkeypatch.setattr(scan_service, "get_collector", lambda platform: RetryCollector())
+    monkeypatch.setattr(scan_service, "_resolve_credential", lambda db, asset: None)
+    monkeypatch.setattr(scan_service, "_get_connector_options", lambda db, asset: {})
+    monkeypatch.setattr(scan_service, "_persist_raw", lambda *args, **kwargs: [])
+    monkeypatch.setattr(scan_service, "_upsert_accounts", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(scan_service, "_evaluate_and_write_findings", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        scan_service, "_generate_password_never_expires_findings", lambda *args, **kwargs: 0
+    )
+    monkeypatch.setattr(
+        scan_service, "record_lifecycle_events", lambda *args, **kwargs: recordings.append(1) or {}
+    )
+
+    scan_service.run_target(db_session, target.id)
+    retry = db_session.get(DiscoveryJobTarget, target.id)
+    retry.status = JobStatus.queued
+    db_session.commit()
+    scan_service.run_target(db_session, target.id)
+
+    assert attempts == [1, 1]
+    assert recordings == [1]
+    assert db_session.get(DiscoveryJobTarget, target.id).status == JobStatus.success
+
+
+def test_target_claim_statement_uses_postgresql_row_lock():
+    from app.services.scan_service import _target_claim_statement
+
+    statement = _target_claim_statement(uuid.uuid4())
+    assert "FOR UPDATE" in str(statement.compile(dialect=postgresql.dialect()))

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.collectors import get_collector
@@ -59,6 +60,25 @@ _PLATFORM_KIND: dict[Platform, str] = {
     Platform.postgresql: "postgresql",
     Platform.redis:      "redis",
 }
+
+_TERMINAL_TARGET_STATUSES = frozenset({
+    JobStatus.success,
+    JobStatus.partial_success,
+    JobStatus.failed,
+    JobStatus.timed_out,
+    JobStatus.unreachable,
+    JobStatus.auth_failed,
+    JobStatus.cancelled,
+})
+
+
+def _target_claim_statement(job_target_id: uuid.UUID):
+    """Build the row-locking target lookup used to claim one delivery."""
+    return (
+        select(DiscoveryJobTarget)
+        .where(DiscoveryJobTarget.id == job_target_id)
+        .with_for_update()
+    )
 
 
 def _resolve_credential(db: Session, asset: Asset):
@@ -230,8 +250,10 @@ def create_job(
 # ---------------------------------------------------------------------------
 
 def run_target(db: Session, job_target_id: uuid.UUID) -> None:
-    target_row = db.query(DiscoveryJobTarget).filter(DiscoveryJobTarget.id == job_target_id).first()
+    target_row = db.execute(_target_claim_statement(job_target_id)).scalar_one_or_none()
     if not target_row:
+        return
+    if target_row.status in _TERMINAL_TARGET_STATUSES or target_row.status == JobStatus.running:
         return
 
     asset = db.query(Asset).filter(Asset.id == target_row.asset_id).first()

@@ -31,6 +31,12 @@ class AccountLifecycleEvent(Base):
         UniqueConstraint(
             "account_id", "event_type", "detected_at", name="uq_lifecycle_event_idempotent"
         ),
+        UniqueConstraint(
+            "job_target_id",
+            "account_id",
+            "event_type",
+            name="uq_lifecycle_event_scan_event",
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
