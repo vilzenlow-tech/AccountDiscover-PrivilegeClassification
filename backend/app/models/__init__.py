@@ -7,6 +7,7 @@ from app.models.account import (
     AccountEntitlement,
     DiscoveryResultRaw,
 )
+from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule  # noqa: F401
 from app.models.connector import Connector, Credential
 from app.models.connector_agent import (  # must precede finding (FK: privilege_findings → connector_agent_jobs)
     ConnectorAgent,

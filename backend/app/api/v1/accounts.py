@@ -10,23 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.account import Account
-from app.models.enums import ActivityStatus, AuthSource, PrivilegeClass
+from app.models.enums import ActivityStatus, AuthSource, PRIVILEGED_CLASSES, PrivilegeClass
 from app.schemas.account import AccountDetailOut, AccountFilter, AccountOut
 from app.schemas.common import Page
 from app.security import Principal, get_current_principal
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
-
-PRIVILEGED_CLASSES = {
-    PrivilegeClass.full_admin,
-    PrivilegeClass.admin_equivalent,
-    PrivilegeClass.operator_high_impact,
-    PrivilegeClass.delegated_admin,
-    PrivilegeClass.privileged_service,
-    PrivilegeClass.sensitive_non_admin,
-    PrivilegeClass.dormant_privileged,
-}
-
 
 @router.get("", response_model=Page[AccountOut])
 def list_accounts(

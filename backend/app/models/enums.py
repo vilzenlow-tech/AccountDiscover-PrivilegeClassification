@@ -101,6 +101,62 @@ class PrivilegeClass(str, enum.Enum):
     unknown_review_required = "unknown_review_required"
 
 
+# Canonical definition. Previously duplicated with inconsistent membership.
+PRIVILEGED_CLASSES: frozenset[PrivilegeClass] = frozenset({
+    PrivilegeClass.full_admin,
+    PrivilegeClass.admin_equivalent,
+    PrivilegeClass.operator_high_impact,
+    PrivilegeClass.delegated_admin,
+    PrivilegeClass.privileged_service,
+    PrivilegeClass.dormant_privileged,
+})
+
+PLATFORM_SCOPE: dict[Platform, str] = {
+    Platform.rhel: "os",
+    Platform.centos: "os",
+    Platform.ubuntu: "os",
+    Platform.sles: "os",
+    Platform.solaris: "os",
+    Platform.aix: "os",
+    Platform.hpux: "os",
+    Platform.windows: "os",
+    Platform.mysql: "db",
+    Platform.mssql: "db",
+    Platform.mongodb: "db",
+    Platform.oracle_db: "db",
+    Platform.postgresql: "db",
+    Platform.redis: "db",
+}
+
+RENAME_DETECTION_PLATFORMS: frozenset[Platform] = frozenset({Platform.windows})
+
+
+class LifecycleEventType(str, enum.Enum):
+    baseline = "baseline"
+    created = "created"
+    disappeared = "disappeared"
+    reappeared = "reappeared"
+    renamed = "renamed"
+
+
+class EventDisposition(str, enum.Enum):
+    pending = "pending"
+    not_applicable = "not_applicable"
+    not_reviewed_backfill = "not_reviewed_backfill"
+    auto_suppressed = "auto_suppressed"
+    expected_provisioned = "expected_provisioned"
+    unauthorized_revoked = "unauthorized_revoked"
+    false_positive_rename = "false_positive_rename"
+    accepted_risk = "accepted_risk"
+
+
+class EventRisk(str, enum.Enum):
+    critical = "critical"
+    high = "high"
+    medium = "medium"
+    low = "low"
+
+
 # Severity ordering for picking the "winning" classification.
 PRIVILEGE_SEVERITY: dict[PrivilegeClass, int] = {
     PrivilegeClass.full_admin: 100,
