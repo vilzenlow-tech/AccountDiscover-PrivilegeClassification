@@ -256,11 +256,6 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
     if target_row.status in _TERMINAL_TARGET_STATUSES or target_row.status == JobStatus.running:
         return
 
-    asset = db.query(Asset).filter(Asset.id == target_row.asset_id).first()
-    if not asset:
-        _fail_target(db, target_row, "asset_missing", "Asset not found in DB")
-        return
-
     target_row.status = JobStatus.running
     target_row.started_at = datetime.now(UTC)
     target_row.attempt += 1
@@ -270,17 +265,25 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
     target_row.error_bucket = None
     db.flush()
 
-    # Read the collect_password_policy flag stored in the job scope at creation time
-    job_row = db.query(DiscoveryJob).filter(DiscoveryJob.id == target_row.job_id).first()
-    collect_policy_flag: bool = bool(
-        (job_row.scope or {}).get("collect_password_policy", False)
-    ) if job_row else False
-    scan_type_value = (job_row.scope or {}).get("scan_type") if job_row else None
-    credential_mode = CredentialMode(
-        (job_row.scope or {}).get("credential_mode", CredentialMode.asset.value)
-    ) if job_row else CredentialMode.asset
-
+    savepoint = None
     try:
+        savepoint = db.begin_nested()
+        asset = db.query(Asset).filter(Asset.id == target_row.asset_id).first()
+        if not asset:
+            savepoint.rollback()
+            _fail_target(db, target_row, "asset_missing", "Asset not found in DB")
+            return
+
+        # Read the collect_password_policy flag stored in the job scope at creation time.
+        job_row = db.query(DiscoveryJob).filter(DiscoveryJob.id == target_row.job_id).first()
+        collect_policy_flag: bool = bool(
+            (job_row.scope or {}).get("collect_password_policy", False)
+        ) if job_row else False
+        scan_type_value = (job_row.scope or {}).get("scan_type") if job_row else None
+        credential_mode = CredentialMode(
+            (job_row.scope or {}).get("credential_mode", CredentialMode.asset.value)
+        ) if job_row else CredentialMode.asset
+
         from app.collectors.base import Target as CollectorTarget, Credential as CollectorCredential
         # Start with asset tags, then layer in connector-level options (sslmode,
         # dbname, service_name, etc.) so collectors can read them via target.options.
@@ -370,21 +373,18 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             **({"policies": policies_count} if collect_policy_flag else {}),
         }
         db.flush()
+        savepoint.commit()
         log.info("scan.target.done", job_target_id=str(job_target_id), accounts=len(accounts))
 
     except Exception as exc:
+        if savepoint is not None and savepoint.is_active:
+            savepoint.rollback()
         log.exception("scan.target.error", job_target_id=str(job_target_id))
         _fail_target(db, target_row, "collector_error", str(exc)[:1024])
 
 
 def _fail_target(db: Session, row: DiscoveryJobTarget, bucket: str, detail: str) -> None:
-    # The session may be in a "must rollback" state if a previous DB error
-    # triggered a failed flush (e.g. SMALLINT overflow).  Roll back first so
-    # we can write the failure status without raising PendingRollbackError.
-    try:
-        db.rollback()
-    except Exception:
-        pass
+    """Persist failure in the outer transaction that owns the target claim."""
     row.status = JobStatus.failed
     row.finished_at = datetime.now(UTC)
     row.error_bucket = bucket
