@@ -1,0 +1,62 @@
+"""Account lifecycle detection.
+
+Pure functions first (no DB, no clock), then a thin persistence wrapper.
+Mirrors the compute_activity_status / recompute_all_activity split.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from app.models.enums import AuthSource
+
+# An account is identified within one asset by name + auth source.
+AccountKey = tuple[str, AuthSource]
+
+
+@dataclass(frozen=True)
+class LifecycleDiff:
+    created: set[AccountKey] = field(default_factory=set)
+    disappeared: set[AccountKey] = field(default_factory=set)
+    reappeared: set[AccountKey] = field(default_factory=set)
+    renamed: list[tuple[AccountKey, AccountKey]] = field(default_factory=list)
+
+
+def diff_accounts(
+    observed: dict[AccountKey, str | None],
+    known: dict[AccountKey, str | None],
+    previously_gone: set[AccountKey],
+    *,
+    detect_renames: bool = False,
+) -> LifecycleDiff:
+    """Compare an observed account set against what was known for one asset.
+
+    ``observed`` and ``known`` map account key -> native_id (or None).
+    ``previously_gone`` is the set of keys already marked disappeared, so a
+    returning account is reported as reappeared rather than created again.
+
+    A rename consumes exactly one created and one disappeared entry, replacing
+    a misleading delete+create pair with a single accurate event.
+    """
+    created = set(observed) - set(known)
+    disappeared = (set(known) - set(observed)) - previously_gone
+    reappeared = set(observed) & previously_gone
+    renamed: list[tuple[AccountKey, AccountKey]] = []
+
+    if detect_renames:
+        gone_by_native_id: dict[str, AccountKey] = {}
+        for key in disappeared:
+            native_id = known.get(key)
+            if native_id:
+                gone_by_native_id.setdefault(native_id, key)
+
+        for new_key in sorted(created):
+            native_id = observed.get(new_key)
+            if native_id and native_id in gone_by_native_id:
+                old_key = gone_by_native_id.pop(native_id)
+                renamed.append((old_key, new_key))
+                created.discard(new_key)
+                disappeared.discard(old_key)
+
+    return LifecycleDiff(
+        created=created, disappeared=disappeared, reappeared=reappeared, renamed=renamed
+    )
