@@ -37,7 +37,22 @@ def upgrade() -> None:
             collection_mode, disposition, created_at
         )
         SELECT
-            gen_random_uuid(), a.id, a.asset_id, a.account_name, a.auth_source,
+            -- d0150015 is reserved to this backfill. The UUIDv5-shaped ID
+            -- cannot match ordinary uuid4-generated event IDs, while its 88
+            -- MD5-derived bits are domain-separated by migration and account.
+            -- That makes provenance auditable and lets downgrade find these
+            -- rows even if a reviewer later changes their disposition.
+            (
+                'd0150015-' ||
+                substring(md5('adpct.lifecycle-backfill.0015:' || a.id::text) FROM 1 FOR 4) ||
+                '-5' ||
+                substring(md5('adpct.lifecycle-backfill.0015:' || a.id::text) FROM 5 FOR 3) ||
+                '-8' ||
+                substring(md5('adpct.lifecycle-backfill.0015:' || a.id::text) FROM 8 FOR 3) ||
+                '-' ||
+                substring(md5('adpct.lifecycle-backfill.0015:' || a.id::text) FROM 11 FOR 12)
+            )::uuid,
+            a.id, a.asset_id, a.account_name, a.auth_source,
             a.platform, a.native_id,
             CASE WHEN a.discovered_at = f.first_seen
                  THEN 'baseline'::lifecycle_event_type_enum
@@ -49,11 +64,11 @@ def upgrade() -> None:
             ast.criticality, ast.environment,
             CASE
               WHEN a.privilege_classification::text IN ({PRIVILEGED})
-                   AND (ast.criticality IN ('high', 'crit') OR ast.environment = 'prod')
+                   AND (lower(ast.criticality) IN ('high', 'crit') OR lower(ast.environment) = 'prod')
                 THEN 'critical'::event_risk_enum
               WHEN a.privilege_classification::text IN ({PRIVILEGED})
                 THEN 'high'::event_risk_enum
-              WHEN ast.criticality IN ('high', 'crit') OR ast.environment = 'prod'
+              WHEN lower(ast.criticality) IN ('high', 'crit') OR lower(ast.environment) = 'prod'
                 THEN 'medium'::event_risk_enum
               ELSE 'low'::event_risk_enum
             END,
@@ -77,5 +92,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute(
         "DELETE FROM account_lifecycle_events "
-        "WHERE disposition IN ('not_applicable', 'not_reviewed_backfill')"
+        "WHERE id::text LIKE 'd0150015-____-5___-8___-____________'"
     )

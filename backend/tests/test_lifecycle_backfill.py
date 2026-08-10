@@ -101,8 +101,8 @@ def _seed_accounts(database_url: str) -> None:
                     {
                         "id": primary_asset_id,
                         "hostname": "primary-asset",
-                        "criticality": "crit",
-                        "environment": "prod",
+                        "criticality": "CRIT",
+                        "environment": "PROD",
                     },
                     {
                         "id": later_asset_id,
@@ -134,6 +134,7 @@ def _events_by_name(database_url: str) -> dict[str, dict]:
             rows = connection.execute(
                 text(
                     "SELECT account_name, event_type::text, detected_at, "
+                    "id::text AS id, "
                     "privilege_classification_at_event::text, is_privileged_at_event, "
                     "asset_criticality_at_event, asset_environment_at_event, "
                     "risk_at_event::text, collection_mode, disposition::text "
@@ -145,7 +146,30 @@ def _events_by_name(database_url: str) -> dict[str, dict]:
         engine.dispose()
 
 
-def _insert_non_backfilled_event(database_url: str) -> None:
+def _event_counts(database_url: str) -> tuple[int, int, list[dict]]:
+    engine = create_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            total = connection.execute(
+                text("SELECT count(*) FROM account_lifecycle_events")
+            ).scalar_one()
+            distinct_ids = connection.execute(
+                text("SELECT count(DISTINCT id) FROM account_lifecycle_events")
+            ).scalar_one()
+            groups = connection.execute(
+                text(
+                    "SELECT account_name, event_type::text, detected_at, count(*) AS count "
+                    "FROM account_lifecycle_events "
+                    "GROUP BY account_name, event_type, detected_at "
+                    "ORDER BY account_name, event_type, detected_at"
+                )
+            ).mappings()
+            return total, distinct_ids, [dict(group) for group in groups]
+    finally:
+        engine.dispose()
+
+
+def _insert_legitimate_not_applicable_event(database_url: str) -> None:
     engine = create_engine(database_url)
     try:
         with engine.begin() as connection:
@@ -162,9 +186,9 @@ def _insert_non_backfilled_event(database_url: str) -> None:
                     "detected_at, privilege_classification_at_event, is_privileged_at_event, "
                     "principal_type_at_event, enabled_status_at_event, risk_at_event, disposition"
                     ") VALUES ("
-                    ":id, :account_id, :asset_id, 'operator_recorded', 'local', 'windows', "
-                    "'created', :detected_at, 'non_privileged', false, 'human', 'enabled', "
-                    "'low', 'pending')"
+                    ":id, :account_id, :asset_id, 'operator_baseline', 'local', 'windows', "
+                    "'baseline', :detected_at, 'non_privileged', false, 'human', 'enabled', "
+                    "'low', 'not_applicable')"
                 ),
                 {
                     "id": uuid.uuid4(),
@@ -178,7 +202,7 @@ def _insert_non_backfilled_event(database_url: str) -> None:
 
 
 @pytest.mark.integration
-def test_0015_backfill_uses_exact_per_asset_first_seen_and_preserves_non_backfill_events(
+def test_0015_backfill_uses_exact_per_asset_first_seen_and_provenance_safe_downgrade(
     lifecycle_backfill_database_url: str,
 ):
     """A fuzzy/global minimum or incomplete snapshot would misstate historical events."""
@@ -200,19 +224,32 @@ def test_0015_backfill_uses_exact_per_asset_first_seen_and_preserves_non_backfil
             "separate_asset_first": ("baseline", "not_applicable"),
         }
         assert events["later_one_second"]["detected_at"] == T0 + timedelta(seconds=1)
-        assert events["first_privileged"] == {
+        assert {key: events["first_privileged"][key] for key in (
+            "account_name",
+            "event_type",
+            "detected_at",
+            "privilege_classification_at_event",
+            "is_privileged_at_event",
+            "asset_criticality_at_event",
+            "asset_environment_at_event",
+            "risk_at_event",
+            "collection_mode",
+            "disposition",
+        )} == {
             "account_name": "first_privileged",
             "event_type": "baseline",
             "detected_at": T0,
             "privilege_classification_at_event": "full_admin",
             "is_privileged_at_event": True,
-            "asset_criticality_at_event": "crit",
-            "asset_environment_at_event": "prod",
+            "asset_criticality_at_event": "CRIT",
+            "asset_environment_at_event": "PROD",
             "risk_at_event": "critical",
             "collection_mode": None,
             "disposition": "not_applicable",
         }
         assert events["first_regular"]["risk_at_event"] == "medium"
+        assert all(event["id"].startswith("d0150015-") for event in events.values())
+        assert all(event["id"][14] == "5" and event["id"][19] == "8" for event in events.values())
 
         engine = create_engine(lifecycle_backfill_database_url)
         try:
@@ -221,14 +258,70 @@ def test_0015_backfill_uses_exact_per_asset_first_seen_and_preserves_non_backfil
         finally:
             engine.dispose()
         _run_alembic(lifecycle_backfill_database_url, "upgrade", "0015")
-        assert len(_events_by_name(lifecycle_backfill_database_url)) == 4
-
-        _insert_non_backfilled_event(lifecycle_backfill_database_url)
-        _run_alembic(lifecycle_backfill_database_url, "downgrade", "0014")
-        assert _events_by_name(lifecycle_backfill_database_url) == {
-            "operator_recorded": {
-                "account_name": "operator_recorded",
+        total, distinct_ids, groups = _event_counts(lifecycle_backfill_database_url)
+        assert (total, distinct_ids) == (4, 4)
+        assert groups == [
+            {
+                "account_name": "first_privileged",
+                "event_type": "baseline",
+                "detected_at": T0,
+                "count": 1,
+            },
+            {
+                "account_name": "first_regular",
+                "event_type": "baseline",
+                "detected_at": T0,
+                "count": 1,
+            },
+            {
+                "account_name": "later_one_second",
                 "event_type": "created",
+                "detected_at": T0 + timedelta(seconds=1),
+                "count": 1,
+            },
+            {
+                "account_name": "separate_asset_first",
+                "event_type": "baseline",
+                "detected_at": T0 + timedelta(seconds=1),
+                "count": 1,
+            },
+        ]
+
+        engine = create_engine(lifecycle_backfill_database_url)
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE account_lifecycle_events "
+                        "SET disposition = 'accepted_risk' "
+                        "WHERE account_name = 'later_one_second'"
+                    )
+                )
+        finally:
+            engine.dispose()
+        assert _events_by_name(lifecycle_backfill_database_url)["later_one_second"][
+            "disposition"
+        ] == "accepted_risk"
+
+        _insert_legitimate_not_applicable_event(lifecycle_backfill_database_url)
+        _run_alembic(lifecycle_backfill_database_url, "downgrade", "0014")
+        events = _events_by_name(lifecycle_backfill_database_url)
+        assert set(events) == {"operator_baseline"}
+        assert not events["operator_baseline"]["id"].startswith("d0150015-")
+        assert {key: events["operator_baseline"][key] for key in (
+            "account_name",
+            "event_type",
+            "detected_at",
+            "privilege_classification_at_event",
+            "is_privileged_at_event",
+            "asset_criticality_at_event",
+            "asset_environment_at_event",
+            "risk_at_event",
+            "collection_mode",
+            "disposition",
+        )} == {
+                "account_name": "operator_baseline",
+                "event_type": "baseline",
                 "detected_at": T0 + timedelta(days=1),
                 "privilege_classification_at_event": "non_privileged",
                 "is_privileged_at_event": False,
@@ -236,8 +329,7 @@ def test_0015_backfill_uses_exact_per_asset_first_seen_and_preserves_non_backfil
                 "asset_environment_at_event": None,
                 "risk_at_event": "low",
                 "collection_mode": None,
-                "disposition": "pending",
-            }
+                "disposition": "not_applicable",
         }
     finally:
         _reset_database(lifecycle_backfill_database_url)
