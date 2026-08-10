@@ -33,7 +33,6 @@ from app.models.enums import (
 )
 from app.models.finding import FindingReviewState, PrivilegeFinding
 from app.models.job import DiscoveryJob, DiscoveryJobTarget, ScanProfile
-from app.models.notification import Notification
 from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
 from app.services.activity import compute_activity_status
@@ -791,28 +790,6 @@ def _evaluate_and_write_findings(
             )
             db.add(finding)
         db.flush()
-
-    # Notifications for newly discovered high-severity accounts.
-    new_privs = [
-        a for a in accounts
-        if a.privilege_classification in (
-            PrivilegeClass.full_admin,
-            PrivilegeClass.admin_equivalent,
-            PrivilegeClass.dormant_privileged,
-        )
-    ]
-    if new_privs:
-        db.add(
-            Notification(
-                kind="new_privileged_accounts",
-                severity="high",
-                title=f"{len(new_privs)} privileged account(s) found on {asset.hostname}",
-                body=f"Job {job_id}: accounts: {[a.account_name for a in new_privs[:10]]}",
-                context={"job_id": str(job_id), "asset_id": str(asset.id)},
-            )
-        )
-        db.flush()
-
 
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------

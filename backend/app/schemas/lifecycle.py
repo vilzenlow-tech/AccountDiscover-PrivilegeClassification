@@ -149,20 +149,24 @@ class ExpectedAccountRuleCreate(BaseModel):
             if set(target) != {"asset_id"}:
                 raise ValueError("asset scope target must contain only asset_id")
             try:
-                uuid.UUID(str(target["asset_id"]))
+                asset_id = uuid.UUID(str(target["asset_id"]))
             except (AttributeError, TypeError, ValueError) as exc:
                 raise ValueError("target asset_id must be a UUID") from exc
+            self.target = {"asset_id": str(asset_id)}
             return self
         if self.scope == "asset_group":
             asset_ids = target.get("asset_ids")
             if set(target) != {"asset_ids"} or not isinstance(asset_ids, list) or not asset_ids:
                 raise ValueError("asset_group target must contain a non-empty asset_ids list")
+            if len(asset_ids) > 500:
+                raise ValueError("asset_group target must contain at most 500 asset_ids")
             try:
                 parsed = [uuid.UUID(str(asset_id)) for asset_id in asset_ids]
             except (AttributeError, TypeError, ValueError) as exc:
                 raise ValueError("target asset_ids must contain UUIDs") from exc
             if len(parsed) != len(set(parsed)):
                 raise ValueError("target asset_ids must not contain duplicates")
+            self.target = {"asset_ids": [str(asset_id) for asset_id in parsed]}
             return self
 
         if set(target) != {"key", "value"}:

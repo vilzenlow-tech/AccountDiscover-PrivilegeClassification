@@ -198,11 +198,12 @@ def _maybe_notify(
     severity = _NOTIFY_SEVERITY.get(risk)
     if severity is None:
         return
+    title = f"New privileged account '{account_name}' on {asset.hostname}"[:255]
     db.add(
         Notification(
             kind="lifecycle.privileged_account_created",
             severity=severity,
-            title=f"New privileged account '{account_name}' on {asset.hostname}",
+            title=title,
             body=(
                 f"Risk {risk.value}. Detected by scan-delta; "
                 "review and set a disposition."
@@ -210,6 +211,7 @@ def _maybe_notify(
             context={
                 "asset_id": str(asset.id),
                 "account_name": account_name,
+                "hostname": asset.hostname,
                 "risk": risk.value,
             },
         )

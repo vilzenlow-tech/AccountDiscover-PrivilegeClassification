@@ -1786,6 +1786,75 @@ class TestExpectedAccounts:
         assert unknown_scope.status_code == 422
         assert unknown_principal.status_code == 422
 
+    @pytest.mark.parametrize("scope", ["asset", "asset_group"])
+    def test_uuid_targets_are_canonicalized_and_match_actual_assets(
+        self, client, admin_token, scope
+    ):
+        from app.services.lifecycle import rule_matches
+
+        canonical = "abcdefab-cdef-abcd-efab-cdefabcdefab"
+        noncanonical = "{ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB}"
+        target = (
+            {"asset_id": noncanonical}
+            if scope == "asset"
+            else {"asset_ids": [noncanonical]}
+        )
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(scope=scope, target=target),
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 201, response.text
+        persisted_target = response.json()["target"]
+        assert persisted_target == (
+            {"asset_id": canonical}
+            if scope == "asset"
+            else {"asset_ids": [canonical]}
+        )
+        with TestSessionLocal() as db:
+            rule = db.get(ExpectedAccountRule, uuid.UUID(response.json()["id"]))
+            assert rule_matches(
+                rule,
+                account_name="svc_worker",
+                principal_type=PrincipalType.human,
+                platform=Platform.windows,
+                asset_id=canonical,
+                asset_tags={},
+                now=datetime.now(UTC),
+            ) is True
+
+    def test_asset_group_target_accepts_500_ids_and_rejects_amplification(
+        self, client, admin_token
+    ):
+        boundary = [str(uuid.UUID(int=value)) for value in range(1, 501)]
+        accepted = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(scope="asset_group", target={"asset_ids": boundary}),
+            headers=self._headers(admin_token),
+        )
+        overflow = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(
+                name="overflow",
+                scope="asset_group",
+                target={"asset_ids": boundary + [str(uuid.UUID(int=501))]},
+            ),
+            headers=self._headers(admin_token),
+        )
+        duplicate = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(
+                name="duplicate",
+                scope="asset_group",
+                target={"asset_ids": [boundary[0], boundary[0]]},
+            ),
+            headers=self._headers(admin_token),
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert len(accepted.json()["target"]["asset_ids"]) == 500
+        assert overflow.status_code == 422
+        assert duplicate.status_code == 422
+
     @pytest.mark.parametrize("field", ["name", "account_name_glob"])
     def test_name_and_glob_enforce_database_length_boundaries(
         self, client, admin_token, field

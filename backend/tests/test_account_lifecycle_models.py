@@ -1,13 +1,16 @@
 """Lifecycle schema contracts shared by later detection and review work."""
+import ast
+from pathlib import Path
 
+from app.api.v1 import dashboard
 from app.models.account import Account
 from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule
 from app.models.enums import (
+    PLATFORM_SCOPE,
+    PRIVILEGED_CLASSES,
     EventDisposition,
     EventRisk,
     LifecycleEventType,
-    PLATFORM_SCOPE,
-    PRIVILEGED_CLASSES,
     Platform,
     PrivilegeClass,
 )
@@ -29,3 +32,26 @@ def test_lifecycle_definitions_centralize_scope_and_privileged_membership():
     assert PLATFORM_SCOPE[Platform.windows] == "os"
     assert PrivilegeClass.sensitive_non_admin not in PRIVILEGED_CLASSES
     assert PrivilegeClass.full_admin in PRIVILEGED_CLASSES
+
+
+def test_dashboard_metrics_share_the_only_privileged_classes_definition():
+    definitions = []
+    app_root = Path(__file__).parents[1] / "app"
+    for source_path in app_root.rglob("*.py"):
+        tree = ast.parse(source_path.read_text())
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "PRIVILEGED_CLASSES"
+            ):
+                definitions.append(source_path)
+            if isinstance(node, ast.Assign):
+                names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+                if "PRIVILEGED_CLASSES" in names:
+                    definitions.append(source_path)
+
+    assert definitions == [app_root / "models" / "enums.py"]
+    assert dashboard.PRIVILEGED_CLASSES is PRIVILEGED_CLASSES
+    assert PrivilegeClass.privileged_service in dashboard.PRIVILEGED_CLASSES
+    assert PrivilegeClass.sensitive_non_admin not in dashboard.PRIVILEGED_CLASSES
