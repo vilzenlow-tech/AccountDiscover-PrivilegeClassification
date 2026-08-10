@@ -49,12 +49,12 @@ class MSSQLCollector(BaseCollector):
 
     def collect_mock(self, target: Target) -> CollectionResult:
         server_logins = [
-            {"name": "sa", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "CORP\\sqladmin", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "app_user", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "AppDB"},
-            {"name": "monitoring", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "legacy_login", "type": "SQL_LOGIN", "is_disabled": True, "default_db": "master"},
-            {"name": "CORP\\svc_backup", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "sa", "sid_hex": "0x01", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "CORP\\sqladmin", "sid_hex": "0x02", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "app_user", "sid_hex": "0x03", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "AppDB"},
+            {"name": "monitoring", "sid_hex": "0x04", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "legacy_login", "sid_hex": "0x05", "type": "SQL_LOGIN", "is_disabled": True, "default_db": "master"},
+            {"name": "CORP\\svc_backup", "sid_hex": "0x06", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
         ]
         server_role_members = {
             "sysadmin": ["sa", "CORP\\sqladmin"],
@@ -74,7 +74,6 @@ class MSSQLCollector(BaseCollector):
                 "db_owner": ["CORP\\sqladmin"],
             },
         }
-
         probes_out = [
             probe(
                 "server_logins",
@@ -97,7 +96,6 @@ class MSSQLCollector(BaseCollector):
                 db_roles,
             ),
         ]
-
         accounts: list[NormalizedAccount] = []
         for login in server_logins:
             name = login["name"]
@@ -127,7 +125,6 @@ class MSSQLCollector(BaseCollector):
                                 attributes={"high_risk": role in HIGH_RISK_DB_ROLES},
                             )
                         )
-
             auth = AuthSource.ad if "\\" in name else AuthSource.db_native
             accounts.append(
                 NormalizedAccount(
@@ -145,6 +142,7 @@ class MSSQLCollector(BaseCollector):
                     interactive_status=InteractiveStatus.interactive,
                     last_login=last_login_days_ago(f"{target.hostname}:{name}"),
                     last_login_source="sys.dm_exec_sessions / sys.server_principals.last_login_date",
+                    native_id=login.get("sid_hex") or None,
                     evidence_summary={
                         "login_type": login["type"],
                         "default_db": login["default_db"],
@@ -183,6 +181,7 @@ class MSSQLCollector(BaseCollector):
             #    last_login_source so reviewers know the precision window.
             cur.execute(
                 "SELECT sp.name, sp.type_desc, sp.is_disabled, sp.default_database_name, "
+                "CONVERT(varchar(85), sp.sid, 1) AS sid_hex, "
                 "CONVERT(datetime2, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')) AS password_last_set, "
                 "s.last_session_login, "
                 "COALESCE(sl.is_policy_checked,     1) AS is_policy_checked, "
@@ -266,7 +265,6 @@ class MSSQLCollector(BaseCollector):
                 )
                 else PrincipalType.human
             )
-
             accounts.append(
                 NormalizedAccount(
                     account_name=name,
@@ -284,6 +282,7 @@ class MSSQLCollector(BaseCollector):
                     password_never_expires=pwd_never_expires,
                     password_last_changed=pwd_last_set,
                     never_logged_in=None,  # absence of a session is NOT proof of never
+                    native_id=login.get("sid_hex") or None,
                     evidence_summary={
                         "login_type": type_desc,
                         "default_db": login.get("default_database_name", ""),

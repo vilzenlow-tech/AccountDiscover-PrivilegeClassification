@@ -1498,6 +1498,7 @@ try {
                 last_login_source="Get-LocalUser.LastLogon",
                 password_last_changed=pwd_last_set,
                 never_logged_in=never_logged,
+                native_id=sid or None,
                 is_shared=(name in _BUILTIN_LOCAL_NAMES),
                 password_never_expires=pwd_never,
                 evidence_summary={

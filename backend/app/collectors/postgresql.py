@@ -55,14 +55,14 @@ class PostgreSQLCollector(BaseCollector):
         dbname = target.instance or "postgres"
 
         roles = [
-            {"rolname": "postgres",      "rolsuper": True,  "rolcreaterole": True,  "rolcreatedb": True,  "rolcanlogin": True,  "rolreplication": True,  "rolvaliduntil": None},
-            {"rolname": "app_owner",     "rolsuper": False, "rolcreaterole": False, "rolcreatedb": True,  "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "app_readonly",  "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "app_writer",    "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "replicator",    "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": True,  "rolvaliduntil": None},
-            {"rolname": "audit_viewer",  "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "legacy_super",  "rolsuper": True,  "rolcreaterole": True,  "rolcreatedb": True,  "rolcanlogin": True,  "rolreplication": True,  "rolvaliduntil": "2025-01-01"},
-            {"rolname": "report_group",  "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": False, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 10, "rolname": "postgres", "rolsuper": True, "rolcreaterole": True, "rolcreatedb": True, "rolcanlogin": True, "rolreplication": True, "rolvaliduntil": None},
+            {"oid": 11, "rolname": "app_owner", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": True, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 12, "rolname": "app_readonly", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 13, "rolname": "app_writer", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 14, "rolname": "replicator", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": True, "rolvaliduntil": None},
+            {"oid": 15, "rolname": "audit_viewer", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 16, "rolname": "legacy_super", "rolsuper": True, "rolcreaterole": True, "rolcreatedb": True, "rolcanlogin": True, "rolreplication": True, "rolvaliduntil": "2025-01-01"},
+            {"oid": 17, "rolname": "report_group", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": False, "rolreplication": False, "rolvaliduntil": None},
         ]
         memberships = [
             {"member": "app_owner",    "roleid": "pg_read_all_data"},
@@ -140,6 +140,7 @@ class PostgreSQLCollector(BaseCollector):
                 last_login=last_login, last_login_source="pg_stat_activity",
                 is_shared=False,
                 password_never_expires=valid_until is None,
+                native_id=str(r["oid"]) if r.get("oid") is not None else None,
                 evidence_summary={
                     "superuser": is_super, "can_login": can_login,
                     "replication": can_replicate, "valid_until": valid_until,
@@ -177,7 +178,7 @@ class PostgreSQLCollector(BaseCollector):
         with psycopg.connect(conninfo, autocommit=True) as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
+                    SELECT oid, rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
                            rolcanlogin, rolreplication, rolbypassrls,
                            rolconnlimit, rolvaliduntil
                     FROM pg_roles
@@ -185,11 +186,11 @@ class PostgreSQLCollector(BaseCollector):
                 """)
                 roles = [
                     {
-                        "rolname": r[0], "rolsuper": r[1], "rolinherit": r[2],
-                        "rolcreaterole": r[3], "rolcreatedb": r[4],
-                        "rolcanlogin": r[5], "rolreplication": r[6],
-                        "rolbypassrls": r[7], "rolconnlimit": r[8],
-                        "rolvaliduntil": str(r[9]) if r[9] else None,
+                        "oid": r[0], "rolname": r[1], "rolsuper": r[2], "rolinherit": r[3],
+                        "rolcreaterole": r[4], "rolcreatedb": r[5],
+                        "rolcanlogin": r[6], "rolreplication": r[7],
+                        "rolbypassrls": r[8], "rolconnlimit": r[9],
+                        "rolvaliduntil": str(r[10]) if r[10] else None,
                     }
                     for r in cur.fetchall()
                 ]
@@ -250,6 +251,7 @@ class PostgreSQLCollector(BaseCollector):
                 enabled_status=enabled, interactive_status=InteractiveStatus.non_interactive,
                 last_login=None, last_login_source="pg_stat_activity",
                 is_shared=False, password_never_expires=valid_until is None,
+                native_id=str(r["oid"]) if r.get("oid") is not None else None,
                 evidence_summary={
                     "superuser": is_super, "can_login": can_login,
                     "replication": can_replicate, "valid_until": valid_until,

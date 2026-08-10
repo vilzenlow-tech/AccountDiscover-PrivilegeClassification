@@ -64,16 +64,16 @@ class OracleDBCollector(BaseCollector):
         instance = target.instance or "ORCL"
 
         users = [
-            {"username": "SYS",          "status": "OPEN",   "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
-            {"username": "SYSTEM",        "status": "OPEN",   "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
-            {"username": "DBSNMP",        "status": "OPEN",   "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
-            {"username": "APP_OWNER",     "status": "OPEN",   "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-24"},
-            {"username": "APP_RO",        "status": "OPEN",   "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-25"},
-            {"username": "APP_BATCH",     "status": "OPEN",   "profile": "APP_PROFILE", "created": "2022-03-10", "last_login": "2026-04-25"},
-            {"username": "DBA_TEAM",      "status": "OPEN",   "profile": "DBA_PROFILE", "created": "2020-02-01", "last_login": "2026-04-23"},
-            {"username": "AUDIT_USER",    "status": "OPEN",   "profile": "DEFAULT",     "created": "2023-01-01", "last_login": "2026-04-20"},
-            {"username": "LEGACY_OWNER",  "status": "LOCKED", "profile": "DEFAULT",     "created": "2019-05-10", "last_login": "2024-11-01"},
-            {"username": "DEV_READONLY",  "status": "OPEN",   "profile": "DEFAULT",     "created": "2023-09-01", "last_login": "2026-03-15"},
+            {"username": "SYS", "user_id": 0, "status": "OPEN", "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
+            {"username": "SYSTEM", "user_id": 5, "status": "OPEN", "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
+            {"username": "DBSNMP", "user_id": 23, "status": "OPEN", "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
+            {"username": "APP_OWNER", "user_id": 100, "status": "OPEN", "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-24"},
+            {"username": "APP_RO", "user_id": 101, "status": "OPEN", "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-25"},
+            {"username": "APP_BATCH", "user_id": 102, "status": "OPEN", "profile": "APP_PROFILE", "created": "2022-03-10", "last_login": "2026-04-25"},
+            {"username": "DBA_TEAM", "user_id": 103, "status": "OPEN", "profile": "DBA_PROFILE", "created": "2020-02-01", "last_login": "2026-04-23"},
+            {"username": "AUDIT_USER", "user_id": 104, "status": "OPEN", "profile": "DEFAULT", "created": "2023-01-01", "last_login": "2026-04-20"},
+            {"username": "LEGACY_OWNER", "user_id": 105, "status": "LOCKED", "profile": "DEFAULT", "created": "2019-05-10", "last_login": "2024-11-01"},
+            {"username": "DEV_READONLY", "user_id": 106, "status": "OPEN", "profile": "DEFAULT", "created": "2023-09-01", "last_login": "2026-03-15"},
         ]
         sys_privs = {
             "SYS":         ["SYSDBA", "UNLIMITED TABLESPACE", "CREATE ANY TABLE"],
@@ -135,6 +135,7 @@ class OracleDBCollector(BaseCollector):
                 interactive_status=InteractiveStatus.non_interactive,
                 last_login=last_login,
                 last_login_source="DBA_USERS.LAST_LOGIN",
+                native_id=str(u["user_id"]),
                 is_shared=False,
                 password_never_expires=u.get("profile") == "DEFAULT",
                 evidence_summary={"status": status, "profile": u.get("profile"), "instance": instance},
@@ -182,7 +183,7 @@ class OracleDBCollector(BaseCollector):
             cur = conn.cursor()
 
             cur.execute("""
-                SELECT username, account_status, created, last_login, profile,
+                SELECT user_id, username, account_status, created, last_login, profile,
                        oracle_maintained, common, expiry_date, lock_date
                 FROM dba_users
                 ORDER BY username
@@ -190,14 +191,15 @@ class OracleDBCollector(BaseCollector):
             users = []
             for row in cur.fetchall():
                 users.append({
-                    "username": row[0], "status": row[1],
-                    "created": row[2],            # datetime | None (kept raw)
-                    "last_login": row[3],         # datetime | None (kept raw)
-                    "profile": row[4],
-                    "oracle_maintained": row[5],
-                    "common": row[6],
-                    "expiry_date": row[7],        # password expiry datetime | None
-                    "lock_date": row[8],
+                    "user_id": row[0],
+                    "username": row[1], "status": row[2],
+                    "created": row[3],            # datetime | None (kept raw)
+                    "last_login": row[4],         # datetime | None (kept raw)
+                    "profile": row[5],
+                    "oracle_maintained": row[6],
+                    "common": row[7],
+                    "expiry_date": row[8],        # password expiry datetime | None
+                    "lock_date": row[9],
                 })
 
             cur.execute("""
@@ -285,6 +287,7 @@ class OracleDBCollector(BaseCollector):
                 enabled_status=enabled, interactive_status=InteractiveStatus.non_interactive,
                 last_login=_aware(u.get("last_login")),
                 last_login_source="DBA_USERS.LAST_LOGIN",
+                native_id=str(u["user_id"]) if u.get("user_id") is not None else None,
                 never_logged_in=(u.get("last_login") is None),
                 password_expires_at=_aware(u.get("expiry_date")),
                 platform_created_at=_aware(u.get("created")),

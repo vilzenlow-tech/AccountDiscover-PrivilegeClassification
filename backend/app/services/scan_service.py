@@ -442,6 +442,7 @@ def _upsert_accounts(
         acc.platform_created_at = na.platform_created_at
         acc.never_logged_in = na.never_logged_in
         acc.collection_mode = _collector_mode
+        acc.native_id = na.native_id
         acc.activity_status = compute_activity_status(na.last_login, na.never_logged_in)
         acc.owner = na.owner
         acc.evidence_summary = na.evidence_summary

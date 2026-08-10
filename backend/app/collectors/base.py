@@ -98,6 +98,9 @@ class NormalizedAccount:
     account_expires_at: datetime | None = None
     platform_created_at: datetime | None = None
     never_logged_in: bool | None = None   # True = positive "never" evidence
+    # Platform-native stable identifier (Windows SID, Oracle USER_ID,
+    # MSSQL sid, Postgres oid). Used for rename detection.
+    native_id: str | None = None
     owner: str | None = None
     evidence_summary: dict = field(default_factory=dict)
     entitlements: list[NormalizedEntitlement] = field(default_factory=list)
