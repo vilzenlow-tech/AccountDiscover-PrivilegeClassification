@@ -5,26 +5,27 @@ Mirrors the compute_activity_status / recompute_all_activity split.
 """
 from __future__ import annotations
 
+import fnmatch
 from dataclasses import dataclass, field
 from datetime import datetime
-import fnmatch
 from typing import Any
 
-from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.models.account import Account
 from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule
 from app.models.enums import (
+    PRIVILEGED_CLASSES,
+    RENAME_DETECTION_PLATFORMS,
     AuthSource,
     EventDisposition,
     EventRisk,
     LifecycleEventType,
     Platform,
     PrincipalType,
-    PRIVILEGED_CLASSES,
-    RENAME_DETECTION_PLATFORMS,
 )
+from app.models.notification import Notification
 
 # An account is identified within one asset by name + auth source.
 AccountKey = tuple[str, AuthSource]
@@ -179,6 +180,42 @@ def _active_rules(db: Session) -> list[ExpectedAccountRule]:
     return db.query(ExpectedAccountRule).filter(ExpectedAccountRule.active.is_(True)).all()
 
 
+_NOTIFY_SEVERITY = {EventRisk.critical: "critical", EventRisk.high: "warning"}
+
+
+def _maybe_notify(
+    db: Session,
+    *,
+    asset,
+    account_name: str,
+    risk: EventRisk,
+    disposition: EventDisposition,
+    collection_mode: str | None,
+) -> None:
+    """Notify only for actionable, high-risk privileged creations."""
+    if collection_mode == "mock" or disposition is not EventDisposition.pending:
+        return
+    severity = _NOTIFY_SEVERITY.get(risk)
+    if severity is None:
+        return
+    db.add(
+        Notification(
+            kind="lifecycle.privileged_account_created",
+            severity=severity,
+            title=f"New privileged account '{account_name}' on {asset.hostname}",
+            body=(
+                f"Risk {risk.value}. Detected by scan-delta; "
+                "review and set a disposition."
+            ),
+            context={
+                "asset_id": str(asset.id),
+                "account_name": account_name,
+                "risk": risk.value,
+            },
+        )
+    )
+
+
 def record_lifecycle_events(
     db: Session,
     *,
@@ -205,18 +242,22 @@ def record_lifecycle_events(
 
     def emit(event_type, account, key, *, disposition, previous_name=None, rule_id=None):
         account_id = getattr(account, "id", None)
-        if job_target_id is not None and account_id is not None:
-            exists = (
-                db.query(AccountLifecycleEvent.id)
-                .filter(
-                    AccountLifecycleEvent.job_target_id == job_target_id,
-                    AccountLifecycleEvent.account_id == account_id,
-                    AccountLifecycleEvent.event_type == event_type,
-                )
-                .first()
+        if account_id is not None:
+            duplicate_query = db.query(AccountLifecycleEvent.id).filter(
+                AccountLifecycleEvent.account_id == account_id,
+                AccountLifecycleEvent.event_type == event_type,
             )
+            if job_target_id is not None:
+                duplicate_query = duplicate_query.filter(
+                    AccountLifecycleEvent.job_target_id == job_target_id
+                )
+            else:
+                duplicate_query = duplicate_query.filter(
+                    AccountLifecycleEvent.detected_at == now
+                )
+            exists = duplicate_query.first()
             if exists is not None:
-                return
+                return False
         privileged = account.privilege_classification in PRIVILEGED_CLASSES
         db.add(
             AccountLifecycleEvent(
@@ -248,6 +289,7 @@ def record_lifecycle_events(
             )
         )
         counts[event_type.value] = counts.get(event_type.value, 0) + 1
+        return True
 
     if is_first_scan:
         for key, account in by_key.items():
@@ -302,13 +344,26 @@ def record_lifecycle_events(
         except Exception:
             disposition = EventDisposition.pending
             rule_id = None
-        emit(
+        emitted = emit(
             LifecycleEventType.created,
             account,
             key,
             disposition=disposition,
             rule_id=rule_id,
         )
+        if emitted and account.privilege_classification in PRIVILEGED_CLASSES:
+            _maybe_notify(
+                db,
+                asset=asset,
+                account_name=key[0],
+                risk=event_risk(
+                    True,
+                    getattr(asset, "criticality", None),
+                    getattr(asset, "environment", None),
+                ),
+                disposition=disposition,
+                collection_mode=collection_mode,
+            )
 
     for key in sorted(diff.reappeared):
         account = by_key[key]

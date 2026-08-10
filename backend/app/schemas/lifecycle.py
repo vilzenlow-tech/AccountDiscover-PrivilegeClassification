@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.enums import (
     AuthSource,
@@ -77,3 +78,145 @@ class BulkDispositionRequest(DispositionRequest):
         if len(value) != len(set(value)):
             raise ValueError("event_ids must not contain duplicates")
         return value
+
+
+_EXPECTED_ACCOUNT_SCOPES = {"global", "platform", "asset", "asset_group", "tag"}
+
+
+def _timezone_aware(value: datetime | None) -> datetime | None:
+    if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+        raise ValueError("expires_at must include a timezone offset")
+    return value
+
+
+class ExpectedAccountRuleCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+    scope: str = "global"
+    target: dict[str, Any] = Field(default_factory=dict)
+    account_name_glob: str = Field(min_length=1, max_length=255)
+    match_principal_types: list[PrincipalType] | None = None
+    approved_by: str = Field(min_length=1, max_length=255)
+    expires_at: datetime | None = None
+
+    @field_validator("name", "account_name_glob", "approved_by")
+    @classmethod
+    def _must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("value must not be blank")
+        return value
+
+    @field_validator("scope")
+    @classmethod
+    def _known_scope(cls, value: str) -> str:
+        if value not in _EXPECTED_ACCOUNT_SCOPES:
+            allowed = ", ".join(sorted(_EXPECTED_ACCOUNT_SCOPES))
+            raise ValueError(f"scope must be one of: {allowed}")
+        return value
+
+    @field_validator("match_principal_types")
+    @classmethod
+    def _unique_principal_types(
+        cls, value: list[PrincipalType] | None
+    ) -> list[PrincipalType] | None:
+        if value is not None and len(value) != len(set(value)):
+            raise ValueError("match_principal_types must not contain duplicates")
+        return value
+
+    @field_validator("expires_at")
+    @classmethod
+    def _aware_expiry(cls, value: datetime | None) -> datetime | None:
+        return _timezone_aware(value)
+
+    @model_validator(mode="after")
+    def _valid_target_for_scope(self):
+        target = self.target
+        if self.scope == "global":
+            if target:
+                raise ValueError("global scope target must be empty")
+            return self
+        if self.scope == "platform":
+            if set(target) != {"platform"}:
+                raise ValueError("platform scope target must contain only platform")
+            try:
+                Platform(target["platform"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("target platform is invalid") from exc
+            return self
+        if self.scope == "asset":
+            if set(target) != {"asset_id"}:
+                raise ValueError("asset scope target must contain only asset_id")
+            try:
+                uuid.UUID(str(target["asset_id"]))
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError("target asset_id must be a UUID") from exc
+            return self
+        if self.scope == "asset_group":
+            asset_ids = target.get("asset_ids")
+            if set(target) != {"asset_ids"} or not isinstance(asset_ids, list) or not asset_ids:
+                raise ValueError("asset_group target must contain a non-empty asset_ids list")
+            try:
+                parsed = [uuid.UUID(str(asset_id)) for asset_id in asset_ids]
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise ValueError("target asset_ids must contain UUIDs") from exc
+            if len(parsed) != len(set(parsed)):
+                raise ValueError("target asset_ids must not contain duplicates")
+            return self
+
+        if set(target) != {"key", "value"}:
+            raise ValueError("tag scope target must contain only key and value")
+        key, value = target["key"], target["value"]
+        if not isinstance(key, str) or not key.strip() or len(key) > 255:
+            raise ValueError("tag target key must be a non-empty string up to 255 characters")
+        if not isinstance(value, str) or not value.strip() or len(value) > 255:
+            raise ValueError("tag target value must be a non-empty string up to 255 characters")
+        return self
+
+
+class ExpectedAccountRuleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    account_name_glob: str | None = Field(default=None, min_length=1, max_length=255)
+    expires_at: datetime | None = None
+    active: bool | None = None
+
+    @field_validator("name", "account_name_glob")
+    @classmethod
+    def _must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            raise ValueError("value must not be null")
+        if not value.strip():
+            raise ValueError("value must not be blank")
+        return value
+
+    @field_validator("active")
+    @classmethod
+    def _active_must_not_be_null(cls, value: bool | None) -> bool:
+        if value is None:
+            raise ValueError("active must not be null")
+        return value
+
+    @field_validator("expires_at")
+    @classmethod
+    def _aware_expiry(cls, value: datetime | None) -> datetime | None:
+        return _timezone_aware(value)
+
+
+class ExpectedAccountRuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    description: str | None = None
+    scope: str
+    target: dict[str, Any]
+    account_name_glob: str
+    match_principal_types: list[PrincipalType] | None = None
+    approved_by: str
+    approved_at: datetime
+    expires_at: datetime | None = None
+    active: bool

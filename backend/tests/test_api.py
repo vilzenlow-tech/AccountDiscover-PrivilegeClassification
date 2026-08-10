@@ -22,7 +22,7 @@ from app.models.user import Role, User
 from app.models.account import Account
 from app.models.asset import Asset
 from app.models.audit import AuditLog
-from app.models.account_lifecycle import AccountLifecycleEvent
+from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule
 from app.models.connector import Connector, Credential
 from app.models.enums import AuthSource, EnabledStatus, EventDisposition, EventRisk, InteractiveStatus, LifecycleEventType, Platform, PrincipalType, PrivilegeClass, ConnectorKind, VaultBackend
 from app.models.finding import PrivilegeFinding
@@ -1598,3 +1598,373 @@ class TestLifecycle:
         )
         assert r.status_code == 200
         assert r.json() == {"updated": 0}
+
+
+class TestExpectedAccounts:
+    @pytest.fixture(autouse=True)
+    def _clean_expected_account_rows(self):
+        with TestSessionLocal() as db:
+            db.query(AccountLifecycleEvent).filter(
+                AccountLifecycleEvent.suppressed_by_rule_id.is_not(None)
+            ).delete(synchronize_session=False)
+            db.query(ExpectedAccountRule).delete()
+            db.query(AuditLog).filter(
+                AuditLog.action.like("expected_account.%")
+            ).delete(synchronize_session=False)
+            db.commit()
+        yield
+        with TestSessionLocal() as db:
+            db.query(AccountLifecycleEvent).filter(
+                AccountLifecycleEvent.suppressed_by_rule_id.is_not(None)
+            ).delete(synchronize_session=False)
+            db.query(ExpectedAccountRule).delete()
+            db.query(AuditLog).filter(
+                AuditLog.action.like("expected_account.%")
+            ).delete(synchronize_session=False)
+            db.commit()
+
+    @staticmethod
+    def _headers(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    @staticmethod
+    def _body(**overrides):
+        body = {
+            "name": "service accounts",
+            "scope": "global",
+            "target": {},
+            "account_name_glob": "svc_*",
+            "approved_by": "ciso@example.com",
+        }
+        body.update(overrides)
+        return body
+
+    def test_list_requires_auth(self, client):
+        assert client.get("/api/v1/expected-accounts").status_code == 401
+
+    @pytest.mark.parametrize(
+        ("token_fixture", "expected_status"),
+        [
+            ("admin_token", 200),
+            ("analyst_token", 200),
+            ("auditor_token", 200),
+            ("viewer_token", 403),
+        ],
+    )
+    def test_list_role_matrix(self, client, request, token_fixture, expected_status):
+        token = request.getfixturevalue(token_fixture)
+        response = client.get(
+            "/api/v1/expected-accounts", headers=self._headers(token)
+        )
+        assert response.status_code == expected_status
+
+    @pytest.mark.parametrize(
+        ("token_fixture", "expected_status"),
+        [
+            ("admin_token", 201),
+            ("analyst_token", 201),
+            ("auditor_token", 403),
+            ("viewer_token", 403),
+        ],
+    )
+    def test_create_role_matrix(
+        self, client, request, token_fixture, expected_status
+    ):
+        token = request.getfixturevalue(token_fixture)
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(name=f"rule-{token_fixture}"),
+            headers=self._headers(token),
+        )
+        assert response.status_code == expected_status
+
+    def test_create_requires_approved_by(self, client, admin_token):
+        body = self._body()
+        body.pop("approved_by")
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=body,
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 422
+
+    def test_create_rejects_blank_approval_identity(self, client, admin_token):
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(approved_by="   "),
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 422
+
+    def test_create_and_list_rule_with_audit_record(self, client, admin_token):
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(match_principal_types=["service"]),
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 201, response.text
+        created = response.json()
+        assert created["active"] is True
+        assert created["match_principal_types"] == ["service"]
+
+        listed = client.get(
+            "/api/v1/expected-accounts", headers=self._headers(admin_token)
+        )
+        assert listed.status_code == 200
+        assert listed.json()["items"] == [created]
+        with TestSessionLocal() as db:
+            audit = db.query(AuditLog).filter(
+                AuditLog.action == "expected_account.create"
+            ).one()
+            assert audit.actor_email == "admin@test.local"
+            assert audit.subject_id == created["id"]
+            assert audit.context == {
+                "glob": "svc_*",
+                "approved_by": "ciso@example.com",
+            }
+
+    @pytest.mark.parametrize(
+        ("scope", "target"),
+        [
+            ("global", {}),
+            ("platform", {"platform": "windows"}),
+            ("asset", {"asset_id": "11111111-1111-1111-1111-111111111111"}),
+            (
+                "asset_group",
+                {"asset_ids": ["11111111-1111-1111-1111-111111111111"]},
+            ),
+            ("tag", {"key": "environment", "value": "prod"}),
+        ],
+    )
+    def test_create_accepts_scope_specific_targets(
+        self, client, admin_token, scope, target
+    ):
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(name=f"{scope}-rule", scope=scope, target=target),
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["target"] == target
+
+    @pytest.mark.parametrize(
+        ("scope", "target"),
+        [
+            ("global", {"platform": "windows"}),
+            ("platform", {}),
+            ("platform", {"platform": "not-a-platform"}),
+            ("asset", {"asset_id": "not-a-uuid"}),
+            ("asset_group", {"asset_ids": []}),
+            ("asset_group", {"asset_ids": ["not-a-uuid"]}),
+            ("tag", {"key": "", "value": "prod"}),
+            ("tag", {"key": "environment"}),
+        ],
+    )
+    def test_create_rejects_invalid_scope_specific_targets(
+        self, client, admin_token, scope, target
+    ):
+        response = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(scope=scope, target=target),
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 422
+
+    def test_create_rejects_unknown_scope_and_principal_type(
+        self, client, admin_token
+    ):
+        unknown_scope = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(scope="tenant"),
+            headers=self._headers(admin_token),
+        )
+        unknown_principal = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(match_principal_types=["robot"]),
+            headers=self._headers(admin_token),
+        )
+        assert unknown_scope.status_code == 422
+        assert unknown_principal.status_code == 422
+
+    @pytest.mark.parametrize("field", ["name", "account_name_glob"])
+    def test_name_and_glob_enforce_database_length_boundaries(
+        self, client, admin_token, field
+    ):
+        accepted = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(**{field: "x" * 255}),
+            headers=self._headers(admin_token),
+        )
+        rejected = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(**{field: "x" * 256}),
+            headers=self._headers(admin_token),
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert rejected.status_code == 422
+
+    def test_expiry_must_be_timezone_aware(self, client, admin_token):
+        naive = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(expires_at="2026-09-01T12:00:00"),
+            headers=self._headers(admin_token),
+        )
+        aware = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(
+                name="aware-expiry", expires_at="2026-09-01T20:00:00+08:00"
+            ),
+            headers=self._headers(admin_token),
+        )
+        assert naive.status_code == 422
+        assert aware.status_code == 201, aware.text
+
+    def test_list_is_stably_ordered_and_paginated(self, client, admin_token):
+        rule_ids = []
+        for index in range(3):
+            response = client.post(
+                "/api/v1/expected-accounts",
+                json=self._body(name=f"ordered-{index}"),
+                headers=self._headers(admin_token),
+            )
+            assert response.status_code == 201
+            rule_ids.append(response.json()["id"])
+        with TestSessionLocal() as db:
+            for index, rule_id in enumerate(rule_ids):
+                db.get(ExpectedAccountRule, uuid.UUID(rule_id)).created_at = datetime(
+                    2026, 8, 8, index, tzinfo=UTC
+                )
+            db.commit()
+
+        response = client.get(
+            "/api/v1/expected-accounts?limit=1&offset=1",
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 200
+        assert response.json()["total"] == 3
+        assert response.json()["limit"] == 1
+        assert response.json()["offset"] == 1
+        assert [item["name"] for item in response.json()["items"]] == ["ordered-1"]
+
+    @pytest.mark.parametrize("query", ["limit=0", "limit=501", "offset=-1"])
+    def test_list_rejects_invalid_pagination(self, client, admin_token, query):
+        response = client.get(
+            f"/api/v1/expected-accounts?{query}",
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 422
+
+    def test_admin_updates_rule_and_audits_change(
+        self, client, admin_token, analyst_token
+    ):
+        created = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(),
+            headers=self._headers(admin_token),
+        ).json()
+        denied = client.patch(
+            f"/api/v1/expected-accounts/{created['id']}",
+            json={"name": "analyst edit"},
+            headers=self._headers(analyst_token),
+        )
+        updated = client.patch(
+            f"/api/v1/expected-accounts/{created['id']}",
+            json={"name": "updated rule", "account_name_glob": "app_*"},
+            headers=self._headers(admin_token),
+        )
+        assert denied.status_code == 403
+        assert updated.status_code == 200
+        assert updated.json()["name"] == "updated rule"
+        assert updated.json()["account_name_glob"] == "app_*"
+        with TestSessionLocal() as db:
+            audit = db.query(AuditLog).filter(
+                AuditLog.action == "expected_account.update"
+            ).one()
+            assert audit.actor_email == "admin@test.local"
+            assert audit.subject_id == created["id"]
+
+    def test_update_validates_boundaries_and_timezone(self, client, admin_token):
+        created = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(),
+            headers=self._headers(admin_token),
+        ).json()
+        for payload in (
+            {"name": "x" * 256},
+            {"account_name_glob": "x" * 256},
+            {"expires_at": "2026-09-01T12:00:00"},
+        ):
+            response = client.patch(
+                f"/api/v1/expected-accounts/{created['id']}",
+                json=payload,
+                headers=self._headers(admin_token),
+            )
+            assert response.status_code == 422
+
+    @pytest.mark.parametrize("field", ["name", "account_name_glob", "active"])
+    def test_update_rejects_null_for_non_nullable_fields(
+        self, client, admin_token, field
+    ):
+        created = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(),
+            headers=self._headers(admin_token),
+        ).json()
+        response = client.patch(
+            f"/api/v1/expected-accounts/{created['id']}",
+            json={field: None},
+            headers=self._headers(admin_token),
+        )
+        assert response.status_code == 422
+
+    def test_deactivate_preserves_rule_and_suppressed_event_evidence(
+        self, client, admin_token, analyst_token, _seed_db
+    ):
+        created = client.post(
+            "/api/v1/expected-accounts",
+            json=self._body(),
+            headers=self._headers(admin_token),
+        ).json()
+        rule_id = uuid.UUID(created["id"])
+        with TestSessionLocal() as db:
+            event = AccountLifecycleEvent(
+                asset_id=uuid.UUID(_seed_db["asset_id"]),
+                account_name="svc_retained",
+                auth_source=AuthSource.local,
+                platform=Platform.rhel,
+                event_type=LifecycleEventType.created,
+                detected_at=datetime.now(UTC),
+                privilege_classification_at_event=PrivilegeClass.privileged_service,
+                is_privileged_at_event=True,
+                principal_type_at_event=PrincipalType.service,
+                enabled_status_at_event=EnabledStatus.enabled,
+                risk_at_event=EventRisk.high,
+                collection_mode="live",
+                disposition=EventDisposition.auto_suppressed,
+                suppressed_by_rule_id=rule_id,
+            )
+            db.add(event)
+            db.commit()
+            event_id = event.id
+
+        denied = client.delete(
+            f"/api/v1/expected-accounts/{created['id']}",
+            headers=self._headers(analyst_token),
+        )
+        response = client.delete(
+            f"/api/v1/expected-accounts/{created['id']}",
+            headers=self._headers(admin_token),
+        )
+        assert denied.status_code == 403
+        assert response.status_code == 204
+        with TestSessionLocal() as db:
+            rule = db.get(ExpectedAccountRule, rule_id)
+            event = db.get(AccountLifecycleEvent, event_id)
+            assert rule is not None
+            assert rule.active is False
+            assert event.suppressed_by_rule_id == rule_id
+            audit = db.query(AuditLog).filter(
+                AuditLog.action == "expected_account.deactivate"
+            ).one()
+            assert audit.actor_email == "admin@test.local"
+            assert audit.subject_id == created["id"]

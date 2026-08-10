@@ -22,6 +22,7 @@ from app.api.v1 import (
     connector_agents,
     credentials as credentials_api,
     dashboard,
+    expected_accounts,
     exceptions_api,
     exports,
     findings,
@@ -157,6 +158,7 @@ app.include_router(schedules.router, prefix=PREFIX)
 app.include_router(accounts.router, prefix=PREFIX)
 app.include_router(findings.router, prefix=PREFIX)
 app.include_router(lifecycle.router, prefix=PREFIX)
+app.include_router(expected_accounts.router, prefix=PREFIX)
 app.include_router(rules.router, prefix=PREFIX)
 app.include_router(exceptions_api.router, prefix=PREFIX)
 app.include_router(exports.router, prefix=PREFIX)
