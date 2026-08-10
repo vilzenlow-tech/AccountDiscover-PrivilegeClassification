@@ -18,8 +18,14 @@ from app.models.job import DiscoveryJobTarget
 _STALE_ID_CAP = 100
 
 
+def _validate_sla_days(sla_days: int) -> None:
+    if sla_days < 0:
+        raise ValueError("sla_days must be zero or greater")
+
+
 def is_in_sla(last_success: datetime | None, *, now: datetime, sla_days: int) -> bool:
     """Return whether a successful scan falls within the inclusive SLA window."""
+    _validate_sla_days(sla_days)
     if last_success is None:
         return False
     if last_success.tzinfo is None:
@@ -40,6 +46,7 @@ def compute_coverage(
     """Compute scan coverage from the latest successful target for each asset."""
     now = now or datetime.now(UTC)
     sla_days = sla_days if sla_days is not None else get_settings().lifecycle_coverage_sla_days
+    _validate_sla_days(sla_days)
 
     last_success = dict(
         db.query(DiscoveryJobTarget.asset_id, func.max(DiscoveryJobTarget.finished_at))
@@ -48,7 +55,7 @@ def compute_coverage(
         .all()
     )
 
-    asset_ids = [row[0] for row in db.query(Asset.id).all()]
+    asset_ids = [row[0] for row in db.query(Asset.id).order_by(Asset.id).all()]
     in_sla, stale, never = 0, [], 0
     for asset_id in asset_ids:
         successful_at = last_success.get(asset_id)

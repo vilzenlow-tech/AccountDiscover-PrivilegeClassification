@@ -31,7 +31,9 @@ class Settings(BaseSettings):
     # Inactivity tiering thresholds (days). Governance defaults: 30 warn / 90 critical.
     inactivity_warn_days: int = Field(default=30, alias="INACTIVITY_WARN_DAYS")
     inactivity_critical_days: int = Field(default=90, alias="INACTIVITY_CRITICAL_DAYS")
-    lifecycle_coverage_sla_days: int = Field(default=7, alias="LIFECYCLE_COVERAGE_SLA_DAYS")
+    lifecycle_coverage_sla_days: int = Field(
+        default=7, ge=0, alias="LIFECYCLE_COVERAGE_SLA_DAYS"
+    )
 
     database_url: str = Field(
         default="postgresql+psycopg://adpct:adpct@postgres:5432/adpct",

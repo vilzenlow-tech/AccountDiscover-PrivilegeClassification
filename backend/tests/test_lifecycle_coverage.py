@@ -1,8 +1,12 @@
 """Coverage calculations include successful discovery evidence only."""
 from datetime import UTC, datetime, timedelta
+import uuid
 
-from app.services.lifecycle_coverage import compute_coverage, coverage_percent, is_in_sla
+import pytest
+from pydantic import ValidationError
+
 from app.config import get_settings
+from app.services.lifecycle_coverage import compute_coverage, coverage_percent, is_in_sla
 from app.models.asset import Asset
 from app.models.enums import JobStatus, Platform
 from app.models.job import DiscoveryJob, DiscoveryJobTarget
@@ -39,6 +43,11 @@ def test_never_scanned_is_out_of_sla():
 
 def test_boundary_is_inclusive():
     assert is_in_sla(NOW - timedelta(days=7), now=NOW, sla_days=7) is True
+
+
+def test_is_in_sla_rejects_negative_sla_days():
+    with pytest.raises(ValueError, match="sla_days must be zero or greater"):
+        is_in_sla(NOW, now=NOW, sla_days=-1)
 
 
 def test_coverage_percent_rounds_to_one_decimal():
@@ -90,17 +99,22 @@ def test_compute_coverage_counts_never_scanned_assets_as_stale(db_session):
 
 
 def test_compute_coverage_caps_stale_asset_ids_at_one_hundred(db_session):
-    db_session.add_all(
-        Asset(hostname=f"unscanned-{number}", platform=Platform.windows)
+    assets = [
+        Asset(
+            id=uuid.UUID(int=101 - number),
+            hostname=f"unscanned-{number}",
+            platform=Platform.windows,
+        )
         for number in range(101)
-    )
+    ]
+    db_session.add_all(assets)
     db_session.commit()
 
     coverage = compute_coverage(db_session, sla_days=7, now=NOW)
 
     assert coverage["assets_total"] == 101
     assert coverage["assets_stale"] == 101
-    assert len(coverage["stale_asset_ids"]) == 100
+    assert coverage["stale_asset_ids"] == sorted(str(asset.id) for asset in assets)[:100]
 
 
 def test_compute_coverage_uses_configured_sla_when_not_overridden(db_session, monkeypatch):
@@ -134,3 +148,19 @@ def test_compute_coverage_empty_estate_uses_default_sla(db_session):
         "coverage_pct": 0.0,
         "stale_asset_ids": [],
     }
+
+
+def test_compute_coverage_rejects_negative_explicit_sla_days(db_session):
+    with pytest.raises(ValueError, match="sla_days must be zero or greater"):
+        compute_coverage(db_session, sla_days=-1, now=NOW)
+
+
+def test_config_rejects_negative_lifecycle_coverage_sla_days(monkeypatch):
+    monkeypatch.setenv("LIFECYCLE_COVERAGE_SLA_DAYS", "-1")
+    get_settings.cache_clear()
+
+    with pytest.raises(ValidationError, match="greater than or equal to 0"):
+        get_settings()
+
+    monkeypatch.delenv("LIFECYCLE_COVERAGE_SLA_DAYS")
+    get_settings.cache_clear()
