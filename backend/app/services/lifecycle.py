@@ -10,7 +10,20 @@ from datetime import datetime
 import fnmatch
 from typing import Any
 
-from app.models.enums import AuthSource, EventRisk, Platform, PrincipalType
+from sqlalchemy.orm import Session
+
+from app.models.account import Account
+from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule
+from app.models.enums import (
+    AuthSource,
+    EventDisposition,
+    EventRisk,
+    LifecycleEventType,
+    Platform,
+    PrincipalType,
+    PRIVILEGED_CLASSES,
+    RENAME_DETECTION_PLATFORMS,
+)
 
 # An account is identified within one asset by name + auth source.
 AccountKey = tuple[str, AuthSource]
@@ -131,3 +144,188 @@ def rule_matches(
     if scope == "tag":
         return (asset_tags or {}).get(target.get("key")) == target.get("value")
     return False
+
+
+@dataclass(frozen=True)
+class PriorState:
+    known: dict[AccountKey, str | None]
+    previously_gone: set[AccountKey]
+
+
+def load_prior_account_state(db: Session, asset_id) -> PriorState:
+    """Snapshot an asset's account keys before account upserts run."""
+    rows = (
+        db.query(
+            Account.account_name,
+            Account.auth_source,
+            Account.native_id,
+            Account.lifecycle_state,
+        )
+        .filter(Account.asset_id == asset_id)
+        .all()
+    )
+    known: dict[AccountKey, str | None] = {}
+    previously_gone: set[AccountKey] = set()
+    for name, auth_source, native_id, state in rows:
+        key = (name, auth_source)
+        known[key] = native_id
+        if state == "disappeared":
+            previously_gone.add(key)
+    return PriorState(known=known, previously_gone=previously_gone)
+
+
+def _active_rules(db: Session) -> list[ExpectedAccountRule]:
+    return db.query(ExpectedAccountRule).filter(ExpectedAccountRule.active.is_(True)).all()
+
+
+def record_lifecycle_events(
+    db: Session,
+    *,
+    asset,
+    accounts: list,
+    prior: PriorState,
+    job_id,
+    job_target_id,
+    collection_mode: str | None,
+    probe_selection_active: bool,
+    is_first_scan: bool,
+    now: datetime,
+) -> dict[str, int]:
+    """Write events after a successful full or narrowed account collection."""
+    observed: dict[AccountKey, str | None] = {
+        (account.account_name, account.auth_source): account.native_id
+        for account in accounts
+    }
+    if not observed:
+        return {}
+
+    by_key = {(account.account_name, account.auth_source): account for account in accounts}
+    counts: dict[str, int] = {}
+
+    def emit(event_type, account, key, *, disposition, previous_name=None, rule_id=None):
+        privileged = account.privilege_classification in PRIVILEGED_CLASSES
+        db.add(
+            AccountLifecycleEvent(
+                account_id=getattr(account, "id", None),
+                asset_id=asset.id,
+                account_name=key[0],
+                previous_account_name=previous_name,
+                auth_source=key[1],
+                platform=asset.platform,
+                native_id=getattr(account, "native_id", None),
+                event_type=event_type,
+                detected_at=now,
+                job_id=job_id,
+                job_target_id=job_target_id,
+                privilege_classification_at_event=account.privilege_classification,
+                is_privileged_at_event=privileged,
+                principal_type_at_event=account.principal_type,
+                enabled_status_at_event=account.enabled_status,
+                asset_criticality_at_event=getattr(asset, "criticality", None),
+                asset_environment_at_event=getattr(asset, "environment", None),
+                risk_at_event=event_risk(
+                    privileged,
+                    getattr(asset, "criticality", None),
+                    getattr(asset, "environment", None),
+                ),
+                collection_mode=collection_mode,
+                disposition=disposition,
+                suppressed_by_rule_id=rule_id,
+            )
+        )
+        counts[event_type.value] = counts.get(event_type.value, 0) + 1
+
+    if is_first_scan:
+        for key, account in by_key.items():
+            emit(
+                LifecycleEventType.baseline,
+                account,
+                key,
+                disposition=EventDisposition.not_applicable,
+            )
+        db.flush()
+        return counts
+
+    detect_renames = (
+        asset.platform in RENAME_DETECTION_PLATFORMS and not probe_selection_active
+    )
+    diff = diff_accounts(
+        observed,
+        prior.known,
+        prior.previously_gone,
+        detect_renames=detect_renames,
+    )
+
+    rules = _active_rules(db)
+    for key in sorted(diff.created):
+        account = by_key[key]
+        disposition = EventDisposition.pending
+        rule_id = None
+        try:
+            for rule in rules:
+                if rule_matches(
+                    rule,
+                    account_name=key[0],
+                    principal_type=account.principal_type,
+                    platform=asset.platform,
+                    asset_id=str(asset.id),
+                    asset_tags=getattr(asset, "tags", None) or {},
+                    now=now,
+                ):
+                    disposition = EventDisposition.auto_suppressed
+                    rule_id = rule.id
+                    break
+        except Exception:
+            disposition = EventDisposition.pending
+            rule_id = None
+        emit(
+            LifecycleEventType.created,
+            account,
+            key,
+            disposition=disposition,
+            rule_id=rule_id,
+        )
+
+    for key in sorted(diff.reappeared):
+        account = by_key[key]
+        emit(
+            LifecycleEventType.reappeared,
+            account,
+            key,
+            disposition=EventDisposition.pending,
+        )
+        account.lifecycle_state = "present"
+
+    for old_key, new_key in diff.renamed:
+        account = by_key[new_key]
+        emit(
+            LifecycleEventType.renamed,
+            account,
+            new_key,
+            disposition=EventDisposition.pending,
+            previous_name=old_key[0],
+        )
+
+    if not probe_selection_active:
+        for key in sorted(diff.disappeared):
+            gone = (
+                db.query(Account)
+                .filter(
+                    Account.asset_id == asset.id,
+                    Account.account_name == key[0],
+                    Account.auth_source == key[1],
+                )
+                .first()
+            )
+            if gone is None:
+                continue
+            emit(
+                LifecycleEventType.disappeared,
+                gone,
+                key,
+                disposition=EventDisposition.pending,
+            )
+            gone.lifecycle_state = "disappeared"
+
+    db.flush()
+    return counts

@@ -30,11 +30,12 @@ from app.models.enums import (
     ScanType,
 )
 from app.models.finding import FindingReviewState, PrivilegeFinding
-from app.models.job import DiscoveryJob, DiscoveryJobTarget
+from app.models.job import DiscoveryJob, DiscoveryJobTarget, ScanProfile
 from app.models.notification import Notification
 from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
 from app.services.activity import compute_activity_status
+from app.services.lifecycle import load_prior_account_state, record_lifecycle_events
 
 log = structlog.get_logger("adpct.scan")
 
@@ -292,6 +293,8 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             )
 
         raw_evidence_refs = _persist_raw(db, target_row.id, result)
+        prior_state = load_prior_account_state(db, asset.id)
+        is_first_scan = not prior_state.known
         accounts, normalized = _upsert_accounts(
             db,
             asset,
@@ -317,12 +320,30 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             target_row.duration_ms = int(
                 (target_row.finished_at - target_row.started_at).total_seconds() * 1000
             )
+        profile_row = (
+            db.get(ScanProfile, job_row.profile_id)
+            if job_row and job_row.profile_id
+            else None
+        )
+        lifecycle_counts = record_lifecycle_events(
+            db,
+            asset=asset,
+            accounts=accounts,
+            prior=prior_state,
+            job_id=target_row.job_id,
+            job_target_id=target_row.id,
+            collection_mode=get_settings().collector_mode,
+            probe_selection_active=bool(profile_row and profile_row.probe_selection),
+            is_first_scan=is_first_scan,
+            now=datetime.now(UTC),
+        )
         target_row.stats = {
             "scan_type": scan_type_value,
             "credential_mode": credential_mode.value,
             "connector_id": (job_row.scope or {}).get("connector_id") if job_row else None,
             "accounts": len(accounts),
             "probes": len(result.probes),
+            "lifecycle": lifecycle_counts,
             **({"password_never_expires": pne_count} if pne_count else {}),
             **({"policies": policies_count} if collect_policy_flag else {}),
         }
