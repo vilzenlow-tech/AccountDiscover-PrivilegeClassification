@@ -15,8 +15,24 @@ down_revision = "0013"
 branch_labels = None
 depends_on = None
 
+INTERACTIVE_STATUS_VALUES = (
+    "interactive_capable",
+    "non_interactive_only",
+    "service_or_batch_only",
+    "network_only",
+    "unknown_review_required",
+)
+
 
 def upgrade() -> None:
+    # PG 12+ permits ADD VALUE inside a transaction as long as the new values
+    # are not used within this migration. IF NOT EXISTS makes re-upgrade safe
+    # because PostgreSQL cannot remove these values during downgrade.
+    for value in INTERACTIVE_STATUS_VALUES:
+        op.execute(
+            f"ALTER TYPE interactive_status_enum ADD VALUE IF NOT EXISTS '{value}'"
+        )
+
     op.add_column(
         "accounts_normalized",
         sa.Column("interactive_confidence", sa.SmallInteger(), nullable=True),
@@ -78,3 +94,5 @@ def downgrade() -> None:
         "interactive_confidence",
     ):
         op.drop_column("accounts_normalized", column)
+    # The five added values stay on interactive_status_enum: PostgreSQL cannot
+    # safely remove enum values. A later re-upgrade is idempotent via IF NOT EXISTS.

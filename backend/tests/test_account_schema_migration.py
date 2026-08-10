@@ -43,6 +43,16 @@ INTERACTIVE_COLUMNS = {
     "review_required_reason": (String, 512),
     "principal_source": (String, 32),
 }
+INTERACTIVE_STATUS_LABELS = (
+    "interactive",
+    "non_interactive",
+    "unknown",
+    "interactive_capable",
+    "non_interactive_only",
+    "service_or_batch_only",
+    "network_only",
+    "unknown_review_required",
+)
 
 
 def _run_alembic(database_url: str, *args: str) -> None:
@@ -77,6 +87,16 @@ def _account_columns(database_url: str) -> dict[str, dict]:
         engine.dispose()
 
 
+def _interactive_status_labels(database_url: str) -> tuple[str, ...]:
+    engine = create_engine(database_url)
+    try:
+        enums = inspect(engine).get_enums()
+        enum = next(item for item in enums if item["name"] == "interactive_status_enum")
+        return tuple(enum["labels"])
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture
 def disposable_postgres_url() -> str:
     database_url = os.environ.get(DATABASE_URL_ENV)
@@ -93,10 +113,10 @@ def disposable_postgres_url() -> str:
 
 
 @pytest.mark.integration
-def test_account_interactive_metadata_migration_matches_orm_and_is_reversible(
+def test_account_interactive_schema_matches_orm_and_downgrade_reupgrade_is_safe(
     disposable_postgres_url: str,
 ):
-    """Missing, mistyped, or irreversible columns make normal Account ORM use fail."""
+    """Every mapped field/status must survive the supported migration lifecycle."""
     database_url = disposable_postgres_url
     _reset_database(database_url)
     try:
@@ -115,43 +135,59 @@ def test_account_interactive_metadata_migration_matches_orm_and_is_reversible(
         engine = create_engine(database_url)
         Session = sessionmaker(bind=engine, expire_on_commit=False)
         session = Session()
-        account_id = uuid.uuid4()
+        account_ids: dict[str, uuid.UUID] = {}
         try:
             asset = Asset(hostname=f"interactive-schema-{uuid.uuid4()}", platform=Platform.windows)
-            account = Account(
-                id=account_id,
-                asset=asset,
-                platform=Platform.windows,
-                source_type="windows_local",
-                account_name="schema-roundtrip",
-                principal_type=PrincipalType.human,
-                auth_source=AuthSource.local,
-                enabled_status=EnabledStatus.enabled,
-                interactive_status=InteractiveStatus.interactive,
-                privilege_classification=PrivilegeClass.non_privileged,
-                privilege_confidence=87,
-                risk_score=12,
-                is_shared=False,
-                password_never_expires=False,
-                activity_status=ActivityStatus.active,
-                interactive_confidence=93,
-                interactive_detection_method="user-rights-and-events",
-                interactive_evidence_summary={"logon_types": [2, 10]},
-                interactive_last_observed_logon_type="10",
-                allows_local_logon=True,
-                allows_remote_interactive_logon=True,
-                allows_service_logon=False,
-                allows_batch_logon=False,
-                allows_network_logon=True,
-                review_required_reason="confirm delegated access",
-                principal_source="ActiveDirectory",
-                discovered_at=datetime.now(UTC),
-            )
-            session.add(account)
+            assert tuple(status.value for status in InteractiveStatus) == INTERACTIVE_STATUS_LABELS
+            for label in INTERACTIVE_STATUS_LABELS:
+                account_id = uuid.uuid4()
+                account_ids[label] = account_id
+                account = Account(
+                    id=account_id,
+                    asset=asset,
+                    platform=Platform.windows,
+                    source_type="windows_local",
+                    account_name=f"schema-roundtrip-{label}",
+                    principal_type=PrincipalType.human,
+                    auth_source=AuthSource.local,
+                    enabled_status=EnabledStatus.enabled,
+                    interactive_status=InteractiveStatus(label),
+                    privilege_classification=PrivilegeClass.non_privileged,
+                    privilege_confidence=87,
+                    risk_score=12,
+                    is_shared=False,
+                    password_never_expires=False,
+                    activity_status=ActivityStatus.active,
+                    interactive_confidence=93 if label == "interactive" else None,
+                    interactive_detection_method=(
+                        "user-rights-and-events" if label == "interactive" else None
+                    ),
+                    interactive_evidence_summary=(
+                        {"logon_types": [2, 10]} if label == "interactive" else None
+                    ),
+                    interactive_last_observed_logon_type=(
+                        "10" if label == "interactive" else None
+                    ),
+                    allows_local_logon=True if label == "interactive" else None,
+                    allows_remote_interactive_logon=True if label == "interactive" else None,
+                    allows_service_logon=False if label == "interactive" else None,
+                    allows_batch_logon=False if label == "interactive" else None,
+                    allows_network_logon=True if label == "interactive" else None,
+                    review_required_reason=(
+                        "confirm delegated access" if label == "interactive" else None
+                    ),
+                    principal_source="ActiveDirectory" if label == "interactive" else None,
+                    discovered_at=datetime.now(UTC),
+                )
+                session.add(account)
             session.commit()
             session.expire_all()
 
-            loaded = session.get(Account, account_id)
+            assert {
+                label: session.get(Account, account_id).interactive_status.value
+                for label, account_id in account_ids.items()
+            } == {label: label for label in INTERACTIVE_STATUS_LABELS}
+            loaded = session.get(Account, account_ids["interactive"])
             assert loaded is not None
             assert {
                 name: getattr(loaded, name) for name in INTERACTIVE_COLUMNS
@@ -168,21 +204,30 @@ def test_account_interactive_metadata_migration_matches_orm_and_is_reversible(
                 "review_required_reason": "confirm delegated access",
                 "principal_source": "ActiveDirectory",
             }
+            assert _interactive_status_labels(database_url) == INTERACTIVE_STATUS_LABELS
         finally:
             session.close()
             engine.dispose()
 
         _run_alembic(database_url, "downgrade", "0013")
         assert INTERACTIVE_COLUMNS.keys().isdisjoint(_account_columns(database_url))
+        # PostgreSQL cannot safely remove enum values; downgrade intentionally
+        # preserves them so existing rows remain readable.
+        assert _interactive_status_labels(database_url) == INTERACTIVE_STATUS_LABELS
 
         _run_alembic(database_url, "upgrade", "head")
+        assert _interactive_status_labels(database_url) == INTERACTIVE_STATUS_LABELS
         engine = create_engine(database_url)
         Session = sessionmaker(bind=engine)
         session = Session()
         try:
-            loaded = session.get(Account, account_id)
+            loaded = session.get(Account, account_ids["interactive"])
             assert loaded is not None
             assert all(getattr(loaded, name) is None for name in INTERACTIVE_COLUMNS)
+            assert {
+                label: session.get(Account, account_id).interactive_status.value
+                for label, account_id in account_ids.items()
+            } == {label: label for label in INTERACTIVE_STATUS_LABELS}
         finally:
             session.close()
             engine.dispose()
