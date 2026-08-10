@@ -29,15 +29,24 @@ describe('stackedAreaGeometry', () => {
     expect(geometry.privilegedPath).toBe('')
   })
 
-  it('produces finite paths for a single point', () => {
+  it('gives a single point a visible, centred twelve-pixel footprint', () => {
     const geometry = stackedAreaGeometry(
       [{ date: '2026-08-01', normal: 3, privileged: 1 }],
       OPTS,
     )
 
+    const normalXs = allX(geometry.normalPath)
+    const privilegedXs = allX(geometry.privilegedPath)
+
     expect(geometry.isEmpty).toBe(false)
     expect(geometry.normalPath).not.toMatch(/NaN|Infinity/)
     expect(geometry.privilegedPath).not.toMatch(/NaN|Infinity/)
+    expect(Math.max(...normalXs) - Math.min(...normalXs)).toBeCloseTo(12, 2)
+    expect((Math.max(...normalXs) + Math.min(...normalXs)) / 2).toBeCloseTo(
+      OPTS.width / 2,
+      2,
+    )
+    expect(Math.max(...privilegedXs) - Math.min(...privilegedXs)).toBeCloseTo(12, 2)
   })
 
   it('scales the y axis to the stacked total', () => {
@@ -108,6 +117,48 @@ describe('stackedAreaGeometry', () => {
     ])
   })
 
+  it('positions supplied-date ticks by UTC calendar distance', () => {
+    const geometry = stackedAreaGeometry(
+      [
+        { date: '2026-08-01', normal: 2, privileged: 0 },
+        { date: '2026-08-02', normal: 3, privileged: 0 },
+        { date: '2026-08-30', normal: 4, privileged: 0 },
+      ],
+      OPTS,
+    )
+
+    expect(geometry.xTicks).toHaveLength(3)
+    expect(geometry.xTicks.map(({ label }) => label)).toEqual([
+      '2026-08-01',
+      '2026-08-02',
+      '2026-08-30',
+    ])
+    expect(geometry.xTicks[0].x).toBeCloseTo(OPTS.padding, 2)
+    expect(geometry.xTicks[2].x).toBeCloseTo(OPTS.width - OPTS.padding, 2)
+    expect(geometry.xTicks[1].x - geometry.xTicks[0].x).toBeLessThan(
+      geometry.xTicks[2].x - geometry.xTicks[1].x,
+    )
+  })
+
+  it('inserts zero-valued daily buckets between sparse observations', () => {
+    const geometry = stackedAreaGeometry(
+      [
+        { date: '2026-08-01', normal: 2, privileged: 1 },
+        { date: '2026-08-02', normal: 3, privileged: 1 },
+        { date: '2026-08-30', normal: 4, privileged: 1 },
+      ],
+      OPTS,
+    )
+    const normalUpperEdge = coords(geometry.normalPath).slice(0, 30)
+    const privilegedUpperEdge = coords(geometry.privilegedPath).slice(0, 30)
+
+    expect(normalUpperEdge).toHaveLength(30)
+    expect(privilegedUpperEdge).toHaveLength(30)
+    expect(normalUpperEdge[2].y).toBeCloseTo(OPTS.height - OPTS.padding, 2)
+    expect(privilegedUpperEdge[2].y).toBeCloseTo(OPTS.height - OPTS.padding, 2)
+    expect(normalUpperEdge[29].y).toBeLessThan(OPTS.height - OPTS.padding)
+  })
+
   it('returns bottom, midpoint, and top y ticks within the padded plot', () => {
     const geometry = stackedAreaGeometry(
       [{ date: '2026-08-01', normal: 7, privileged: 3 }],
@@ -133,6 +184,9 @@ describe('stackedAreaGeometry', () => {
     expect(geometry.maxY).toBeGreaterThan(0)
     expect(geometry.normalPath).not.toMatch(/NaN|Infinity/)
     expect(geometry.privilegedPath).not.toMatch(/NaN|Infinity/)
+    expect(new Set(geometry.yTicks.map(({ label }) => label)).size).toBe(
+      geometry.yTicks.length,
+    )
   })
 
   it('closes both paths so they render as filled areas', () => {
