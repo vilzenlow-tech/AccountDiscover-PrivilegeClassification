@@ -1,10 +1,21 @@
 """Append-only account lifecycle events and expected-account suppression rules."""
+
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ENUM as PgEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,6 +48,19 @@ class AccountLifecycleEvent(Base):
             "event_type",
             name="uq_lifecycle_event_scan_event",
         ),
+        UniqueConstraint(
+            "connector_agent_result_id",
+            "account_id",
+            "event_type",
+            name="uq_lifecycle_event_agent_result_event",
+        ),
+        Index(
+            "ix_lifecycle_events_dashboard",
+            "detected_at",
+            "event_type",
+            "is_privileged_at_event",
+            "disposition",
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -49,6 +73,11 @@ class AccountLifecycleEvent(Base):
     asset_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    asset_id_at_event: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False, index=True
+    )
+    asset_hostname_at_event: Mapped[str] = mapped_column(String(255), nullable=False)
+    asset_ip_address_at_event: Mapped[str | None] = mapped_column(String(45), nullable=True)
     account_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     previous_account_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     auth_source: Mapped[AuthSource] = mapped_column(
@@ -63,13 +92,25 @@ class AccountLifecycleEvent(Base):
         nullable=False,
         index=True,
     )
-    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
     job_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("discovery_jobs.id", ondelete="SET NULL"), nullable=True
     )
     job_target_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("discovery_job_targets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    connector_agent_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("connector_agent_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    connector_agent_result_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("connector_agent_results.id", ondelete="SET NULL"),
         nullable=True,
     )
     privilege_classification_at_event: Mapped[PrivilegeClass] = mapped_column(
@@ -92,6 +133,7 @@ class AccountLifecycleEvent(Base):
         PgEnum(EventDisposition, name="event_disposition_enum", create_type=False),
         nullable=False,
         default=EventDisposition.pending,
+        server_default=EventDisposition.pending.value,
         index=True,
     )
     disposition_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -122,7 +164,113 @@ class ExpectedAccountRule(Base):
     approved_by: Mapped[str] = mapped_column(String(255), nullable=False)
     approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true"), index=True
+    )
 
     created_at: Mapped[datetime] = created_at()
     updated_at: Mapped[datetime] = updated_at()
+
+
+class LifecycleAssetState(Base):
+    """Authoritative live lifecycle checkpoint for one asset."""
+
+    __tablename__ = "lifecycle_asset_states"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("assets.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    authoritative_baseline_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = updated_at()
+
+
+class LifecycleAccountState(Base):
+    """Durable live identity state, isolated from mutable inventory rows."""
+
+    __tablename__ = "lifecycle_account_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "asset_id",
+            "account_name",
+            "auth_source",
+            name="uq_lifecycle_account_state_key",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("assets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("accounts_normalized.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    account_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    auth_source: Mapped[AuthSource] = mapped_column(
+        PgEnum(AuthSource, name="auth_source_enum", create_type=False), nullable=False
+    )
+    native_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    lifecycle_state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="present", server_default="present"
+    )
+    privilege_classification: Mapped[PrivilegeClass] = mapped_column(
+        PgEnum(PrivilegeClass, name="privilege_class_enum", create_type=False), nullable=False
+    )
+    principal_type: Mapped[PrincipalType] = mapped_column(
+        PgEnum(PrincipalType, name="principal_type_enum", create_type=False), nullable=False
+    )
+    enabled_status: Mapped[EnabledStatus] = mapped_column(
+        PgEnum(EnabledStatus, name="enabled_status_enum", create_type=False), nullable=False
+    )
+    updated_at: Mapped[datetime] = updated_at()
+
+
+class LifecycleObservation(Base):
+    """Explicit evidence used for current lifecycle coverage freshness."""
+
+    __tablename__ = "lifecycle_observations"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_kind", "source_id", "asset_id", name="uq_lifecycle_observation_source"
+        ),
+        Index("ix_lifecycle_observation_coverage", "asset_id", "eligible", "observed_at"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("assets.id", ondelete="CASCADE"), nullable=False
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    job_target_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("discovery_job_targets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    connector_agent_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("connector_agent_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    connector_agent_result_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("connector_agent_results.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    collection_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    accounts_observed: Mapped[int] = mapped_column(Integer, nullable=False)
+    account_enumeration_complete: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    full_enumeration: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    lifecycle_succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    eligible: Mapped[bool] = mapped_column(Boolean, nullable=False, index=True)
+    ineligible_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = created_at()

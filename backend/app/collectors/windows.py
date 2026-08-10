@@ -171,7 +171,7 @@ try {
     @(Get-LocalUser | Select-Object Name, SID, Enabled, PasswordRequired,
       PasswordNeverExpires, LastLogon, Description, PasswordLastSet) |
     ConvertTo-Json -Depth 3 -Compress
-} catch { '[]' }
+} catch { Write-Error $_.Exception.Message; exit 1 }
 """.strip()
 
 _PS_GROUPS = r"""
@@ -265,7 +265,7 @@ try {
     @(Get-CimInstance Win32_Service | Where-Object { $_.StartName } |
       Select-Object Name, DisplayName, StartName, State, StartMode) |
     ConvertTo-Json -Depth 2 -Compress
-} catch { '[]' }
+} catch { Write-Error $_.Exception.Message; exit 1 }
 """.strip()
 
 _PS_TASKS = r"""
@@ -276,7 +276,7 @@ try {
         @{N='RunLevel'; E={$_.Principal.RunLevel.ToString()}},
         @{N='LogonType';E={$_.Principal.LogonType.ToString()}}) |
     ConvertTo-Json -Depth 2 -Compress
-} catch { '[]' }
+} catch { Write-Error $_.Exception.Message; exit 1 }
 """.strip()
 
 # Returns: { "SeInteractiveLogonRight": ["S-1-5-32-544", ...], ... }
@@ -846,24 +846,57 @@ class WindowsCollector(BaseCollector):
             operation_timeout_sec=int(target.options.get("winrm_op_timeout", 50)),
         )
 
-        def _run(script: str) -> list | dict | None:
-            r = session.run_ps(script)
+        warnings: list[str] = []
+        enumeration_complete = True
+
+        def _run(
+            script: str, label: str, *, account_identity_probe: bool = False
+        ) -> list | dict | None:
+            nonlocal enumeration_complete
+            try:
+                r = session.run_ps(script)
+            except Exception as exc:
+                if account_identity_probe:
+                    enumeration_complete = False
+                warnings.append(f"{label} failed: {str(exc)[:300]}")
+                return None
+            status_code = getattr(r, "status_code", 0)
+            if status_code not in (0, None):
+                if account_identity_probe:
+                    enumeration_complete = False
+                stderr = getattr(r, "std_err", b"")
+                detail = stderr.decode("utf-8", errors="replace").strip()
+                warnings.append(f"{label} failed (exit {status_code}): {detail[:300]}")
+                return None
             raw = r.std_out.decode("utf-8", errors="replace").strip()
             if not raw or raw.lower() in ("null", ""):
+                if account_identity_probe:
+                    enumeration_complete = False
+                    warnings.append(f"{label} returned no parseable account evidence")
                 return None
             try:
                 return json.loads(raw)
             except json.JSONDecodeError:
+                if account_identity_probe:
+                    enumeration_complete = False
+                warnings.append(f"{label} returned invalid JSON")
                 return None
 
-        users_raw = _run(_PS_USERS) or []
+        users_raw = _run(_PS_USERS, "Get-LocalUser", account_identity_probe=True) or []
         if isinstance(users_raw, dict):
             users_raw = [users_raw]
+        if not users_raw:
+            enumeration_complete = False
+            warnings.append("Get-LocalUser returned an empty account enumeration")
 
-        groups_data = _run(_PS_GROUPS) or {}
+        groups_data = _run(
+            _PS_GROUPS, "Get-LocalGroupMember", account_identity_probe=True
+        ) or {}
         if not isinstance(groups_data, dict):
             groups_data = {}
-        ad_groups_data = _run(_PS_AD_GROUPS) or {}
+        ad_groups_data = _run(
+            _PS_AD_GROUPS, "ActiveDirectory group expansion", account_identity_probe=True
+        ) or {}
         if isinstance(ad_groups_data, dict) and ad_groups_data.get("groups"):
             groups = groups_data.setdefault("groups", {})
             errors = groups_data.setdefault("errors", {})
@@ -878,12 +911,32 @@ class WindowsCollector(BaseCollector):
                     expanded[group_name] = members
             if ad_groups_data.get("hostname") and not groups_data.get("hostname"):
                 groups_data["hostname"] = ad_groups_data["hostname"]
+        group_errors = groups_data.get("errors") or {}
+        expansion_errors = [
+            key
+            for key, members in (groups_data.get("expanded") or {}).items()
+            if members is None
+        ]
+        if group_errors:
+            enumeration_complete = False
+            warnings.append(
+                "Get-LocalGroupMember was partial: "
+                + ", ".join(sorted(str(key) for key in group_errors)[:10])
+            )
+        if expansion_errors:
+            enumeration_complete = False
+            warnings.append(
+                "Nested group expansion was partial: "
+                + ", ".join(sorted(str(key) for key in expansion_errors)[:10])
+            )
 
-        svcs_raw = _run(_PS_SERVICES) or []
+        svcs_raw = _run(
+            _PS_SERVICES, "Get-CimInstance Win32_Service", account_identity_probe=True
+        ) or []
         if isinstance(svcs_raw, dict):
             svcs_raw = [svcs_raw]
 
-        tasks_raw = _run(_PS_TASKS) or []
+        tasks_raw = _run(_PS_TASKS, "Get-ScheduledTask", account_identity_probe=True) or []
         if isinstance(tasks_raw, dict):
             tasks_raw = [tasks_raw]
 
@@ -891,13 +944,13 @@ class WindowsCollector(BaseCollector):
         user_rights_data: dict = {}
         logon_types_data: dict = {}
         try:
-            raw = _run(_PS_USER_RIGHTS)
+            raw = _run(_PS_USER_RIGHTS, "user-right assignments")
             if isinstance(raw, dict):
                 user_rights_data = raw
         except Exception:
             pass
         try:
-            raw = _run(_PS_LOGON_TYPES)
+            raw = _run(_PS_LOGON_TYPES, "event logon types")
             if isinstance(raw, dict):
                 logon_types_data = raw
         except Exception:
@@ -937,7 +990,14 @@ class WindowsCollector(BaseCollector):
                     collection_error=f"Policy collection failed: {str(exc)[:400]}",
                     confidence_score=0,
                 )]
-        return CollectionResult(platform=self.platform, probes=probe_results, accounts=accounts, password_policies=policies)
+        return CollectionResult(
+            platform=self.platform,
+            probes=probe_results,
+            accounts=accounts,
+            warnings=warnings,
+            account_enumeration_complete=enumeration_complete,
+            password_policies=policies,
+        )
 
     # ── Password policy collection ────────────────────────────────────────────
 
@@ -1579,6 +1639,7 @@ try {
                 last_login_source=None,
                 is_shared=(st == "windows_domain_group"),
                 password_never_expires=False,
+                native_id=sid or None,
                 evidence_summary={
                     "sid": sid,
                     "domain": domain,

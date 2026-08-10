@@ -160,12 +160,12 @@ def test_asset_criticality_is_snapshotted(db_session):
     assert ev.asset_environment_at_event == "prod"
 
 
-def test_mock_mode_is_tagged_on_the_event(db_session):
+def test_mock_mode_does_not_write_live_lifecycle_events(db_session):
     from app.models.account_lifecycle import AccountLifecycleEvent
 
     _record(db_session, collection_mode="mock")
 
-    assert db_session.query(AccountLifecycleEvent).one().collection_mode == "mock"
+    assert db_session.query(AccountLifecycleEvent).count() == 0
 
 
 def test_reappeared_account_returns_to_present_state(db_session):

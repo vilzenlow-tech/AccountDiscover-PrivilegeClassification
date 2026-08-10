@@ -94,19 +94,21 @@ def _seed_accounts(database_url: str) -> None:
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO assets (id, hostname, platform, criticality, environment) "
-                    "VALUES (:id, :hostname, 'windows', :criticality, :environment)"
+                    "INSERT INTO assets (id, hostname, ip_address, platform, criticality, environment) "
+                    "VALUES (:id, :hostname, :ip_address, 'windows', :criticality, :environment)"
                 ),
                 [
                     {
                         "id": primary_asset_id,
                         "hostname": "primary-asset",
-                        "criticality": "CRIT",
-                        "environment": "PROD",
+                        "ip_address": "10.20.30.40",
+                        "criticality": "CRITICAL",
+                        "environment": "PRODUCTION",
                     },
                     {
                         "id": later_asset_id,
                         "hostname": "later-asset",
+                        "ip_address": None,
                         "criticality": "low",
                         "environment": "dev",
                     },
@@ -133,10 +135,11 @@ def _events_by_name(database_url: str) -> dict[str, dict]:
         with engine.connect() as connection:
             rows = connection.execute(
                 text(
-                    "SELECT account_name, event_type::text, detected_at, "
+                    "SELECT account_name, event_type::text, detected_at, asset_id::text, "
                     "id::text AS id, "
                     "privilege_classification_at_event::text, is_privileged_at_event, "
                     "asset_criticality_at_event, asset_environment_at_event, "
+                    "asset_id_at_event::text, asset_hostname_at_event, asset_ip_address_at_event, "
                     "risk_at_event::text, collection_mode, disposition::text "
                     "FROM account_lifecycle_events"
                 )
@@ -175,18 +178,21 @@ def _insert_legitimate_not_applicable_event(database_url: str) -> None:
         with engine.begin() as connection:
             account = connection.execute(
                 text(
-                    "SELECT id, asset_id FROM accounts_normalized "
+                    "SELECT a.id, a.asset_id, ast.hostname, ast.ip_address "
+                    "FROM accounts_normalized a JOIN assets ast ON ast.id = a.asset_id "
                     "WHERE account_name = 'first_regular'"
                 )
             ).mappings().one()
             connection.execute(
                 text(
                     "INSERT INTO account_lifecycle_events ("
-                    "id, account_id, asset_id, account_name, auth_source, platform, event_type, "
+                    "id, account_id, asset_id, asset_id_at_event, asset_hostname_at_event, "
+                    "asset_ip_address_at_event, account_name, auth_source, platform, event_type, "
                     "detected_at, privilege_classification_at_event, is_privileged_at_event, "
                     "principal_type_at_event, enabled_status_at_event, risk_at_event, disposition"
                     ") VALUES ("
-                    ":id, :account_id, :asset_id, 'operator_baseline', 'local', 'windows', "
+                    ":id, :account_id, :asset_id, :asset_id, :hostname, :ip_address, "
+                    "'operator_baseline', 'local', 'windows', "
                     "'baseline', :detected_at, 'non_privileged', false, 'human', 'enabled', "
                     "'low', 'not_applicable')"
                 ),
@@ -194,6 +200,8 @@ def _insert_legitimate_not_applicable_event(database_url: str) -> None:
                     "id": uuid.uuid4(),
                     "account_id": account["id"],
                     "asset_id": account["asset_id"],
+                    "hostname": account["hostname"],
+                    "ip_address": account["ip_address"],
                     "detected_at": T0 + timedelta(days=1),
                 },
             )
@@ -241,12 +249,14 @@ def test_0015_backfill_uses_exact_per_asset_first_seen_and_provenance_safe_downg
             "detected_at": T0,
             "privilege_classification_at_event": "full_admin",
             "is_privileged_at_event": True,
-            "asset_criticality_at_event": "CRIT",
-            "asset_environment_at_event": "PROD",
+            "asset_criticality_at_event": "CRITICAL",
+            "asset_environment_at_event": "PRODUCTION",
             "risk_at_event": "critical",
             "collection_mode": None,
             "disposition": "not_applicable",
         }
+        assert events["first_privileged"]["asset_hostname_at_event"] == "primary-asset"
+        assert events["first_privileged"]["asset_ip_address_at_event"] == "10.20.30.40"
         assert events["first_regular"]["risk_at_event"] == "medium"
         assert all(event["id"].startswith("d0150015-") for event in events.values())
         assert all(event["id"][14] == "5" and event["id"][19] == "8" for event in events.values())
@@ -304,6 +314,20 @@ def test_0015_backfill_uses_exact_per_asset_first_seen_and_provenance_safe_downg
         ] == "accepted_risk"
 
         _insert_legitimate_not_applicable_event(lifecycle_backfill_database_url)
+        engine = create_engine(lifecycle_backfill_database_url)
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("DELETE FROM assets WHERE hostname = 'primary-asset'")
+                )
+        finally:
+            engine.dispose()
+        deleted_asset_event = _events_by_name(lifecycle_backfill_database_url)[
+            "first_privileged"
+        ]
+        assert deleted_asset_event["asset_id"] is None
+        assert deleted_asset_event["asset_hostname_at_event"] == "primary-asset"
+        assert deleted_asset_event["asset_ip_address_at_event"] == "10.20.30.40"
         _run_alembic(lifecycle_backfill_database_url, "downgrade", "0014")
         events = _events_by_name(lifecycle_backfill_database_url)
         assert set(events) == {"operator_baseline"}

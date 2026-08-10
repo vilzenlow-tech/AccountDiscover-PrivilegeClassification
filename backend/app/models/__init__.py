@@ -7,7 +7,13 @@ from app.models.account import (
     AccountEntitlement,
     DiscoveryResultRaw,
 )
-from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule  # noqa: F401
+from app.models.account_lifecycle import (  # noqa: F401
+    AccountLifecycleEvent,
+    ExpectedAccountRule,
+    LifecycleAccountState,
+    LifecycleAssetState,
+    LifecycleObservation,
+)
 from app.models.connector import Connector, Credential
 from app.models.connector_agent import (  # must precede finding (FK: privilege_findings → connector_agent_jobs)
     ConnectorAgent,
@@ -67,4 +73,9 @@ __all__ = [
     "ConnectorAgentResult",
     "ConnectorAgentResultChunk",
     "ConnectorAgentLog",
+    "AccountLifecycleEvent",
+    "ExpectedAccountRule",
+    "LifecycleAccountState",
+    "LifecycleAssetState",
+    "LifecycleObservation",
 ]

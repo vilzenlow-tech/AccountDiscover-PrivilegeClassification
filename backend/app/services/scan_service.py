@@ -33,6 +33,7 @@ from app.models.enums import (
 )
 from app.models.finding import FindingReviewState, PrivilegeFinding
 from app.models.job import DiscoveryJob, DiscoveryJobTarget, ScanProfile
+from app.models.notification import Notification
 from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
 from app.services.activity import compute_activity_status
@@ -79,6 +80,11 @@ def _target_claim_statement(job_target_id: uuid.UUID):
         .where(DiscoveryJobTarget.id == job_target_id)
         .with_for_update()
     )
+
+
+def _asset_claim_statement(asset_id: uuid.UUID | str):
+    """Serialize all lifecycle writers for one asset."""
+    return select(Asset).where(Asset.id == asset_id).with_for_update()
 
 
 def _rollback_savepoint(savepoint) -> None:
@@ -328,8 +334,9 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             )
 
         raw_evidence_refs = _persist_raw(db, target_row.id, result)
+        asset = db.execute(_asset_claim_statement(asset.id)).scalar_one()
         prior_state = load_prior_account_state(db, asset.id)
-        is_first_scan = not prior_state.known
+        is_first_scan = not prior_state.has_authoritative_baseline
         accounts, normalized = _upsert_accounts(
             db,
             asset,
@@ -360,18 +367,45 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             if job_row and job_row.profile_id
             else None
         )
-        lifecycle_counts = record_lifecycle_events(
-            db,
-            asset=asset,
-            accounts=accounts,
-            prior=prior_state,
-            job_id=target_row.job_id,
-            job_target_id=target_row.id,
-            collection_mode=get_settings().collector_mode,
-            probe_selection_active=bool(profile_row and profile_row.probe_selection),
-            is_first_scan=is_first_scan,
-            now=datetime.now(UTC),
-        )
+        db.flush()
+        lifecycle_counts: dict[str, int] = {}
+        lifecycle_status = "success"
+        lifecycle_error = None
+        lifecycle_savepoint = db.begin_nested()
+        try:
+            lifecycle_counts = record_lifecycle_events(
+                db,
+                asset=asset,
+                accounts=accounts,
+                prior=prior_state,
+                job_id=target_row.job_id,
+                job_target_id=target_row.id,
+                collection_mode=get_settings().collector_mode,
+                probe_selection_active=bool(profile_row and profile_row.probe_selection),
+                account_enumeration_complete=result.account_enumeration_complete,
+                is_first_scan=is_first_scan,
+                now=datetime.now(UTC),
+            )
+            db.flush()
+            lifecycle_savepoint.commit()
+        except Exception as exc:
+            _rollback_savepoint(lifecycle_savepoint)
+            lifecycle_status = "failed"
+            lifecycle_error = str(exc)[:1024]
+            log.exception(
+                "scan.target.lifecycle_error", job_target_id=str(job_target_id)
+            )
+            db.add(Notification(
+                kind="lifecycle.processing_failed",
+                severity="warning",
+                title=f"Lifecycle processing failed for {asset.hostname}"[:255],
+                body="Inventory was saved, but lifecycle processing must be retried.",
+                context={
+                    "asset_id": str(asset.id),
+                    "job_target_id": str(target_row.id),
+                    "error": lifecycle_error,
+                },
+            ))
         target_row.stats = {
             "scan_type": scan_type_value,
             "credential_mode": credential_mode.value,
@@ -379,6 +413,9 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             "accounts": len(accounts),
             "probes": len(result.probes),
             "lifecycle": lifecycle_counts,
+            "lifecycle_status": lifecycle_status,
+            "account_enumeration_complete": result.account_enumeration_complete,
+            **({"lifecycle_error": lifecycle_error} if lifecycle_error else {}),
             **({"password_never_expires": pne_count} if pne_count else {}),
             **({"policies": policies_count} if collect_policy_flag else {}),
         }
@@ -477,6 +514,11 @@ def _upsert_accounts(
                 discovered_at=now,
             )
             db.add(acc)
+        preserve_live_lifecycle = bool(
+            existing
+            and _collector_mode == "mock"
+            and existing.collection_mode != "mock"
+        )
 
         acc.source_type = na.source_type
         acc.account_name = na.account_name
@@ -493,8 +535,9 @@ def _upsert_accounts(
         acc.account_expires_at = na.account_expires_at
         acc.platform_created_at = na.platform_created_at
         acc.never_logged_in = na.never_logged_in
-        acc.collection_mode = _collector_mode
-        acc.native_id = na.native_id
+        if not preserve_live_lifecycle:
+            acc.collection_mode = _collector_mode
+            acc.native_id = na.native_id
         acc.activity_status = compute_activity_status(na.last_login, na.never_logged_in)
         acc.owner = na.owner
         acc.evidence_summary = na.evidence_summary

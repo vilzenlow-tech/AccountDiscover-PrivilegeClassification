@@ -1,32 +1,37 @@
 """Ingest completed connector-agent result payloads into canonical tables."""
+
 from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import structlog
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.collectors.base import NormalizedAccount, NormalizedEntitlement
 from app.models.account import Account, AccountEntitlement
 from app.models.asset import Asset
-from app.models.connector_agent import ConnectorAgentResult
+from app.models.connector_agent import ConnectorAgentJob, ConnectorAgentResult
 from app.models.enums import (
+    PRIVILEGE_SEVERITY,
     AuthSource,
     EnabledStatus,
     InteractiveStatus,
     Platform,
     PrincipalType,
-    PRIVILEGE_SEVERITY,
-    PrivilegeClass,
 )
-from app.models.rule import ClassificationRule
 from app.models.finding import PrivilegeFinding
+from app.models.notification import Notification
+from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RulesEngine, RuleSpec
-
+from app.services.lifecycle import load_prior_account_state, record_lifecycle_events
 
 _WINDOWS_DATE_RE = re.compile(r"^/Date\\(([-0-9]+)\\)/$")
+_MAX_AGENT_FUTURE_SKEW = timedelta(minutes=5)
+log = structlog.get_logger("adpct.connector_ingestion")
 
 
 def ingest_connector_result(db: Session, result: ConnectorAgentResult) -> None:
@@ -36,46 +41,203 @@ def ingest_connector_result(db: Session, result: ConnectorAgentResult) -> None:
     if not isinstance(target_results, list):
         return
 
+    for target, asset in _claim_connector_targets(db, target_results):
+        collection_mode = _collection_mode(target.get("collection_mode"))
+        enumeration_complete = target.get("account_enumeration_complete") is True
+        full_enumeration = target.get("full_enumeration") is True
+        prior = load_prior_account_state(db, asset.id)
+        normalized = [
+            _normalized_account(a) for a in target.get("accounts") or [] if isinstance(a, dict)
+        ]
+        accounts = _upsert_accounts(
+            db,
+            asset,
+            normalized,
+            collection_mode=collection_mode,
+        )
+        _classify_accounts(db, result.job_id, accounts, normalized)
+        db.flush()
+        lifecycle_savepoint = db.begin_nested()
+        try:
+            job = db.get(ConnectorAgentJob, result.job_id) if result.job_id else None
+            observed_at = _trusted_observed_at(target.get("scanned_at"), datetime.now(UTC))
+            record_lifecycle_events(
+                db,
+                asset=asset,
+                accounts=accounts,
+                prior=prior,
+                job_id=job.discovery_job_id if job else None,
+                job_target_id=None,
+                connector_agent_job_id=result.job_id,
+                connector_agent_result_id=result.id,
+                collection_mode=collection_mode,
+                probe_selection_active=not full_enumeration,
+                account_enumeration_complete=enumeration_complete,
+                is_first_scan=not prior.has_authoritative_baseline,
+                now=observed_at,
+            )
+            db.flush()
+            lifecycle_savepoint.commit()
+        except Exception as exc:
+            lifecycle_savepoint.rollback()
+            log.exception(
+                "connector.lifecycle_error",
+                connector_agent_result_id=str(result.id),
+                asset_id=str(asset.id),
+            )
+            db.add(
+                Notification(
+                    kind="lifecycle.processing_failed",
+                    severity="warning",
+                    title=f"Lifecycle processing failed for {asset.hostname}"[:255],
+                    body="Connector inventory was saved, but lifecycle processing must be retried.",
+                    context={
+                        "asset_id": str(asset.id),
+                        "connector_agent_result_id": str(result.id),
+                        "error": str(exc)[:1024],
+                    },
+                )
+            )
+
+
+def _connector_identity_key(target: dict) -> str:
+    """Return the stable pre-resolution lock identity for one connector target."""
+    supplied_id = target.get("asset_id")
+    if supplied_id:
+        try:
+            return f"asset:{uuid.UUID(str(supplied_id))}"
+        except (TypeError, ValueError) as exc:
+            raise ValueError("connector target asset_id must be a UUID") from exc
+    hostname = str(target.get("hostname") or target.get("ip_address") or "unknown").strip()
+    return f"host:{hostname.casefold()}|instance:"
+
+
+def _connector_identity_lock_statement(identity_key: str):
+    """Build a transaction-scoped PostgreSQL lock for fallback identities."""
+    return text("SELECT pg_advisory_xact_lock(hashtextextended(:identity_key, 0))").bindparams(
+        identity_key=identity_key
+    )
+
+
+def _successful_targets_in_lock_order(target_results: list) -> list[dict]:
+    """Return successful targets in stable pre-resolution identity order."""
+    prepared: list[tuple[str, dict]] = []
     for target in target_results:
         if not isinstance(target, dict) or target.get("status") != "success":
             continue
-        asset = _upsert_asset(db, target)
-        normalized = [_normalized_account(a) for a in target.get("accounts") or [] if isinstance(a, dict)]
-        accounts = _upsert_accounts(db, asset, normalized)
-        _classify_accounts(db, result.job_id, accounts, normalized)
+        prepared.append((_connector_identity_key(target), target))
+    return [target for _, target in sorted(prepared, key=lambda item: item[0])]
+
+
+def _claim_connector_targets(db: Session, target_results: list) -> list[tuple[dict, Asset]]:
+    """Resolve identities, then claim every asset row in UUID order."""
+    targets = _successful_targets_in_lock_order(target_results)
+    if db.get_bind().dialect.name == "postgresql":
+        for identity_key in sorted({_connector_identity_key(target) for target in targets}):
+            db.execute(_connector_identity_lock_statement(identity_key))
+
+    resolved = [(target, _upsert_asset(db, target)) for target in targets]
+    if not resolved:
+        return []
+    db.flush()
+    asset_ids = sorted({asset.id for _, asset in resolved})
+    locked = db.execute(
+        select(Asset).where(Asset.id.in_(asset_ids)).order_by(Asset.id).with_for_update()
+    ).scalars()
+    by_id = {asset.id: asset for asset in locked}
+    if len(by_id) != len(asset_ids):
+        raise ValueError("connector target asset disappeared while being claimed")
+
+    claimed = []
+    for target, asset in resolved:
+        locked_asset = by_id[asset.id]
+        _apply_asset_payload(locked_asset, target)
+        claimed.append((target, locked_asset))
+    db.flush()
+    return sorted(
+        claimed,
+        key=lambda item: (str(item[1].id), _connector_identity_key(item[0])),
+    )
+
+
+def _collection_mode(value: Any) -> str:
+    """Normalize connector provenance while retaining legacy live payloads."""
+    if value is None:
+        return "live"
+    return value if isinstance(value, str) and value in {"live", "mock"} else "unknown"
+
+
+def _trusted_observed_at(value: Any, received_at: datetime) -> datetime:
+    """Use agent time unless it is naive, invalid, or materially future-dated."""
+    parsed = _parse_datetime(value)
+    if parsed is None or parsed.tzinfo is None:
+        return received_at
+    parsed = parsed.astimezone(UTC)
+    if parsed > received_at + _MAX_AGENT_FUTURE_SKEW:
+        return received_at
+    return parsed
 
 
 def _upsert_asset(db: Session, target: dict) -> Asset:
     hostname = str(target.get("hostname") or target.get("ip_address") or "unknown").strip()
     platform = _enum(Platform, target.get("platform"), Platform.windows)
-    asset = (
-        db.query(Asset)
-        .filter(Asset.hostname == hostname, Asset.instance.is_(None))
-        .first()
-    )
+    supplied_id = target.get("asset_id")
+    asset = None
+    if supplied_id:
+        try:
+            asset_id = uuid.UUID(str(supplied_id))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("connector target asset_id must be a UUID") from exc
+        asset = db.get(Asset, asset_id)
+        if asset is None:
+            raise ValueError(f"connector target asset_id {asset_id} does not exist")
+    if asset is None:
+        asset = (
+            db.query(Asset)
+            .filter(Asset.hostname == hostname, Asset.instance.is_(None))
+            .order_by(Asset.id)
+            .first()
+        )
     if asset is None:
         asset = Asset(hostname=hostname, platform=platform, discovery_enabled=True)
         db.add(asset)
-    asset.platform = platform
-    if target.get("ip_address"):
-        asset.ip_address = str(target.get("ip_address"))
-    asset.connection_type = "connector_agent"
-    db.flush()
+        db.flush()
     return asset
 
 
+def _apply_asset_payload(asset: Asset, target: dict) -> None:
+    """Apply mutable connector inventory only after the asset row is claimed."""
+    asset.platform = _enum(Platform, target.get("platform"), Platform.windows)
+    if target.get("ip_address"):
+        asset.ip_address = str(target.get("ip_address"))
+    asset.connection_type = "connector_agent"
+
+
 def _normalized_account(data: dict) -> NormalizedAccount:
+    auth_source = _enum(AuthSource, data.get("auth_source"), AuthSource.unknown)
+    account_name = str(data.get("account_name") or "")
+    if auth_source == AuthSource.local and "\\" in account_name:
+        account_name = account_name.rsplit("\\", 1)[-1]
     return NormalizedAccount(
-        account_name=str(data.get("account_name") or ""),
+        account_name=account_name,
         source_type=str(data.get("source_type") or "connector_agent"),
         principal_type=_enum(PrincipalType, data.get("principal_type"), PrincipalType.unknown),
-        auth_source=_enum(AuthSource, data.get("auth_source"), AuthSource.unknown),
+        auth_source=auth_source,
         enabled_status=_enum(EnabledStatus, data.get("enabled_status"), EnabledStatus.unknown),
-        interactive_status=_enum(InteractiveStatus, data.get("interactive_status"), InteractiveStatus.unknown),
+        interactive_status=_enum(
+            InteractiveStatus, data.get("interactive_status"), InteractiveStatus.unknown
+        ),
         last_login=_parse_datetime(data.get("last_login")),
         last_login_source=data.get("last_login_source"),
         is_shared=bool(data.get("is_shared") or False),
         password_never_expires=bool(data.get("password_never_expires") or False),
+        native_id=(
+            str(data.get("native_id"))
+            if data.get("native_id")
+            else str((data.get("evidence_summary") or {}).get("sid"))
+            if (data.get("evidence_summary") or {}).get("sid")
+            else None
+        ),
         owner=data.get("owner"),
         evidence_summary=data.get("evidence_summary") or {},
         entitlements=[
@@ -101,17 +263,25 @@ def _normalized_account(data: dict) -> NormalizedAccount:
         win_allows_network_logon=data.get("win_allows_network_logon"),
         win_last_observed_logon_type=data.get("win_last_observed_logon_type"),
         win_review_required_reason=data.get("win_review_required_reason"),
-        principal_source=str(data.get("principal_source")) if data.get("principal_source") is not None else None,
+        principal_source=str(data.get("principal_source"))
+        if data.get("principal_source") is not None
+        else None,
     )
 
 
-def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccount]) -> list[Account]:
+def _upsert_accounts(
+    db: Session,
+    asset: Asset,
+    normalized: list[NormalizedAccount],
+    *,
+    collection_mode: str,
+) -> list[Account]:
     rows: list[Account] = []
     now = datetime.now(UTC)
     for na in normalized:
         if not na.account_name:
             continue
-        acc = (
+        existing = (
             db.query(Account)
             .filter(
                 Account.asset_id == asset.id,
@@ -120,9 +290,14 @@ def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccou
             )
             .first()
         )
-        if acc is None:
+        if existing is None:
             acc = Account(asset_id=asset.id, platform=asset.platform, discovered_at=now)
             db.add(acc)
+        else:
+            acc = existing
+        preserve_live_lifecycle = bool(
+            existing and collection_mode != "live" and existing.collection_mode in {None, "live"}
+        )
         acc.platform = asset.platform
         acc.source_type = na.source_type
         acc.account_name = na.account_name
@@ -151,21 +326,26 @@ def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccou
             else None
         )
         acc.review_required_reason = na.win_review_required_reason
+        if not preserve_live_lifecycle:
+            acc.native_id = na.native_id
+            acc.collection_mode = collection_mode
         acc.updated_at = now
         db.flush()
 
         db.query(AccountEntitlement).filter(AccountEntitlement.account_id == acc.id).delete()
         for ent in na.entitlements:
-            db.add(AccountEntitlement(
-                account_id=acc.id,
-                kind=ent.kind,
-                name=ent.name,
-                scope=ent.scope,
-                source=ent.source,
-                inherited=ent.inherited,
-                via=ent.via,
-                attributes=ent.attributes or {},
-            ))
+            db.add(
+                AccountEntitlement(
+                    account_id=acc.id,
+                    kind=ent.kind,
+                    name=ent.name,
+                    scope=ent.scope,
+                    source=ent.source,
+                    inherited=ent.inherited,
+                    via=ent.via,
+                    attributes=ent.attributes or {},
+                )
+            )
         rows.append(acc)
     db.flush()
     return rows
@@ -178,23 +358,25 @@ def _classify_accounts(
     normalized: list[NormalizedAccount],
 ) -> None:
     rules_db = db.query(ClassificationRule).filter(ClassificationRule.enabled.is_(True)).all()
-    engine = RulesEngine([
-        RuleSpec(
-            id=str(r.id),
-            rule_key=r.rule_key,
-            name=r.name,
-            platform=r.platform.value if r.platform else None,
-            predicate=r.predicate,
-            classify_as=r.classify_as,
-            confidence=r.confidence,
-            risk_modifier=r.risk_modifier,
-            explanation_template=r.explanation_template,
-            priority=r.priority,
-            version=r.version,
-        )
-        for r in rules_db
-    ])
-    for acc, na in zip(accounts, normalized):
+    engine = RulesEngine(
+        [
+            RuleSpec(
+                id=str(r.id),
+                rule_key=r.rule_key,
+                name=r.name,
+                platform=r.platform.value if r.platform else None,
+                predicate=r.predicate,
+                classify_as=r.classify_as,
+                confidence=r.confidence,
+                risk_modifier=r.risk_modifier,
+                explanation_template=r.explanation_template,
+                priority=r.priority,
+                version=r.version,
+            )
+            for r in rules_db
+        ]
+    )
+    for acc, na in zip(accounts, normalized, strict=False):
         evaluated = engine.evaluate(na)
         acc.privilege_classification = evaluated.winning_classification
         acc.privilege_confidence = evaluated.winning_confidence
@@ -217,23 +399,25 @@ def _classify_accounts(
             )
             best = evaluated.matches[winning_idx]
             for idx, match in enumerate(evaluated.matches):
-                db.add(PrivilegeFinding(
-                    job_id=None,
-                    connector_agent_job_id=connector_agent_job_id,
-                    account_id=acc.id,
-                    rule_id=uuid.UUID(match.rule.id),
-                    rule_key=match.rule.rule_key,
-                    rule_version=match.rule.version,
-                    classification=match.classification,
-                    confidence=match.confidence,
-                    risk_score=match.risk_score,
-                    is_winning=(idx == winning_idx),
-                    direct=match.direct,
-                    inheritance_path=match.inheritance_path,
-                    explanation=match.explanation,
-                    matched_evidence=match.evidence,
-                    evaluated_at=datetime.now(UTC),
-                ))
+                db.add(
+                    PrivilegeFinding(
+                        job_id=None,
+                        connector_agent_job_id=connector_agent_job_id,
+                        account_id=acc.id,
+                        rule_id=uuid.UUID(match.rule.id),
+                        rule_key=match.rule.rule_key,
+                        rule_version=match.rule.version,
+                        classification=match.classification,
+                        confidence=match.confidence,
+                        risk_score=match.risk_score,
+                        is_winning=(idx == winning_idx),
+                        direct=match.direct,
+                        inheritance_path=match.inheritance_path,
+                        explanation=match.explanation,
+                        matched_evidence=match.evidence,
+                        evaluated_at=datetime.now(UTC),
+                    )
+                )
             acc.evidence_summary = {
                 **(acc.evidence_summary or {}),
                 "connector_agent_rule_match": {

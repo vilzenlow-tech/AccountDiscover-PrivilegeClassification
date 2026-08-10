@@ -84,15 +84,52 @@ class WindowsScanner:
         session = self._make_session(str(host), target, options, credential)
         started = time.monotonic()
 
-        users = _as_list(self._run_json(session, _PS_USERS))
-        groups = _as_dict(self._run_json(session, _PS_GROUPS))
-        services = _as_list(self._run_json(session, _PS_SERVICES))
-        tasks = _as_list(self._run_json(session, _PS_TASKS))
+        users_payload = self._run_json(session, _PS_USERS)
+        groups_payload = self._run_json(session, _PS_GROUPS)
+        services_payload = self._run_json(session, _PS_SERVICES)
+        tasks_payload = self._run_json(session, _PS_TASKS)
+        users = _as_list(users_payload)
+        groups = _as_dict(groups_payload)
+        services = _as_list(services_payload)
+        tasks = _as_list(tasks_payload)
         user_rights = self._run_best_effort_dict(session, _PS_USER_RIGHTS)
         logon_types = self._run_best_effort_dict(session, _PS_LOGON_TYPES)
 
         hostname = str(groups.get("hostname") or target.get("hostname") or host)
         accounts = build_accounts(hostname, users, groups, services, tasks, user_rights, logon_types)
+        group_rows = groups.get("groups") or {}
+        unresolved_group_errors = [
+            name
+            for name in (groups.get("errors") or {})
+            if not group_rows.get(name)
+        ]
+        probe_errors = []
+        valid_users = [
+            row
+            for row in users
+            if isinstance(row, dict) and str(row.get("Name") or "").strip()
+        ]
+        if not valid_users or not isinstance(users_payload, (list, dict)):
+            probe_errors.append("local_users")
+        if not (
+            isinstance(groups_payload, dict)
+            and isinstance(groups_payload.get("groups"), dict)
+        ):
+            probe_errors.append("local_groups")
+        if not (
+            isinstance(services_payload, list)
+            or isinstance(services_payload, dict)
+            and bool(services_payload)
+        ):
+            probe_errors.append("services_runas")
+        if not (
+            isinstance(tasks_payload, list)
+            or isinstance(tasks_payload, dict)
+            and bool(tasks_payload)
+        ):
+            probe_errors.append("scheduled_tasks_runas")
+        enumeration_errors = [*unresolved_group_errors, *probe_errors]
+        enumeration_complete = not enumeration_errors
         duration_ms = int((time.monotonic() - started) * 1000)
 
         return {
@@ -100,6 +137,9 @@ class WindowsScanner:
             "hostname": hostname,
             "platform": "windows",
             "status": "success",
+            "collection_mode": "live",
+            "account_enumeration_complete": enumeration_complete,
+            "full_enumeration": enumeration_complete,
             "accounts_discovered": len(accounts),
             "accounts": accounts,
             "evidence": {
@@ -113,6 +153,7 @@ class WindowsScanner:
                     "logon_type_accounts": len(logon_types),
                 },
                 "duration_ms": duration_ms,
+                "account_enumeration_errors": enumeration_errors,
             },
             "scanned_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -421,6 +462,7 @@ def _apply_interactive_classification(
         account_name = account["account_name"]
         short_name = account_name.split("\\")[-1]
         sid = _sid_value((account.get("evidence_summary") or {}).get("sid"))
+        account["native_id"] = sid
         groups = group_membership.get(account_name.lower(), set())
         rights = _rights_for_account(sid, groups, user_rights_data)
         logon_types = _logon_types_for_account(hostname, account_name, short_name, logon_types_data)

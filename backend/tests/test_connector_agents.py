@@ -522,7 +522,7 @@ class TestResultUpload:
         asset = db.query(Asset).filter(Asset.hostname == "WINDOWS_PILOT").one()
         account = db.query(Account).filter(
             Account.asset_id == asset.id,
-            Account.account_name == "WINDOWS_PILOT\\admin",
+            Account.account_name == "admin",
         ).one()
         entitlement = db.query(AccountEntitlement).filter(
             AccountEntitlement.account_id == account.id,
@@ -589,7 +589,7 @@ class TestResultUpload:
         db.expire_all()
         from app.models.account import Account
         from app.models.finding import PrivilegeFinding
-        account = db.query(Account).filter(Account.account_name == "WINDOWS_PILOT\\admin").one()
+        account = db.query(Account).filter(Account.account_name == "admin").one()
         finding = db.query(PrivilegeFinding).filter(PrivilegeFinding.account_id == account.id).one()
         assert finding.job_id is None
         assert str(finding.connector_agent_job_id) == job_id

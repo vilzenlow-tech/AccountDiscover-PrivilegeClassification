@@ -33,6 +33,9 @@ class LifecycleEventOut(BaseModel):
     id: uuid.UUID
     account_id: uuid.UUID | None = None
     asset_id: uuid.UUID | None = None
+    asset_id_at_event: uuid.UUID
+    asset_hostname_at_event: str
+    asset_ip_address_at_event: str | None = None
     account_name: str
     previous_account_name: str | None = None
     auth_source: AuthSource
@@ -40,6 +43,10 @@ class LifecycleEventOut(BaseModel):
     native_id: str | None = None
     event_type: LifecycleEventType
     detected_at: datetime
+    job_id: uuid.UUID | None = None
+    job_target_id: uuid.UUID | None = None
+    connector_agent_job_id: uuid.UUID | None = None
+    connector_agent_result_id: uuid.UUID | None = None
     privilege_classification_at_event: PrivilegeClass
     is_privileged_at_event: bool
     principal_type_at_event: PrincipalType
@@ -53,6 +60,7 @@ class LifecycleEventOut(BaseModel):
     disposition_by: str | None = None
     disposition_note: str | None = None
     ticket_reference: str | None = None
+    suppressed_by_rule_id: uuid.UUID | None = None
 
 
 class DispositionRequest(BaseModel):

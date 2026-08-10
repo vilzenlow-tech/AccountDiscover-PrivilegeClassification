@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from app.config import get_settings
 from app.services.lifecycle_coverage import compute_coverage, coverage_percent, is_in_sla
 from app.models.asset import Asset
+from app.models.account_lifecycle import LifecycleObservation
 from app.models.enums import JobStatus, Platform
 from app.models.job import DiscoveryJob, DiscoveryJobTarget
 
@@ -26,6 +27,23 @@ def _target(db_session, asset, *, status, finished_at):
         finished_at=finished_at,
     )
     db_session.add(target)
+    db_session.flush()
+    if status == JobStatus.success:
+        db_session.add(
+            LifecycleObservation(
+                asset_id=asset.id,
+                observed_at=finished_at,
+                source_kind="discovery_target",
+                source_id=target.id,
+                job_target_id=target.id,
+                collection_mode="live",
+                accounts_observed=1,
+                account_enumeration_complete=True,
+                full_enumeration=True,
+                lifecycle_succeeded=True,
+                eligible=True,
+            )
+        )
     return target
 
 
@@ -76,6 +94,12 @@ def test_compute_coverage_counts_only_newest_successful_target_per_asset(db_sess
     coverage = compute_coverage(db_session, sla_days=7, now=NOW)
 
     assert coverage == {
+        "as_of": NOW.isoformat(),
+        "basis": "latest_eligible_account_enumeration_freshness",
+        "basis_definition": (
+            "Current point-in-time freshness of the latest live, non-empty, "
+            "complete, full account enumeration; not historical interval coverage."
+        ),
         "sla_days": 7,
         "assets_total": 2,
         "assets_in_sla": 1,
@@ -140,6 +164,12 @@ def test_compute_coverage_empty_estate_uses_default_sla(db_session):
     coverage = compute_coverage(db_session, now=NOW)
 
     assert coverage == {
+        "as_of": NOW.isoformat(),
+        "basis": "latest_eligible_account_enumeration_freshness",
+        "basis_definition": (
+            "Current point-in-time freshness of the latest live, non-empty, "
+            "complete, full account enumeration; not historical interval coverage."
+        ),
         "sla_days": 7,
         "assets_total": 0,
         "assets_in_sla": 0,

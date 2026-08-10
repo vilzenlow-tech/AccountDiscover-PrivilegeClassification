@@ -143,7 +143,7 @@ def test_mock_mode_never_notifies(db_session):
         collection_mode="mock",
     )
 
-    assert db_session.query(AccountLifecycleEvent).one().collection_mode == "mock"
+    assert db_session.query(AccountLifecycleEvent).count() == 0
     assert db_session.query(Notification).count() == 0
 
 
@@ -381,12 +381,11 @@ def test_scan_path_baseline_mock_and_suppressed_creations_do_not_alert(
     assert db_session.query(Notification).count() == 0
 
 
-def test_scan_path_only_lifecycle_eligible_creation_alerts_and_replay_is_quiet(
+def test_scan_path_rebaseline_and_replay_are_quiet(
     db_session, monkeypatch
 ):
     _run_scan(db_session, monkeypatch, mode="live", repeat=True)
 
     notifications = db_session.query(Notification).all()
     assert db_session.query(PrivilegeFinding).count() == 2
-    assert len(notifications) == 1
-    assert notifications[0].kind == "lifecycle.privileged_account_created"
+    assert notifications == []

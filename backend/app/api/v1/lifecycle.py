@@ -42,7 +42,9 @@ def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
+        raise HTTPException(
+            status_code=422, detail="date filters must include a timezone offset"
+        )
     return value.astimezone(UTC)
 
 
@@ -75,7 +77,7 @@ def _apply_filters(
     if platform is not None:
         query = query.filter(AccountLifecycleEvent.platform == platform)
     if asset_id is not None:
-        query = query.filter(AccountLifecycleEvent.asset_id == asset_id)
+        query = query.filter(AccountLifecycleEvent.asset_id_at_event == asset_id)
     if date_from is not None:
         query = query.filter(AccountLifecycleEvent.detected_at >= _utc(date_from))
     if date_to is not None:
@@ -92,6 +94,16 @@ def _daily_bucket(dialect_name: str):
     if dialect_name == "postgresql":
         timestamp = func.timezone("UTC", timestamp)
     return func.date(timestamp)
+
+
+def _pending_privileged_count(db: Session) -> int:
+    """Return the unbounded actionable privileged-creation backlog."""
+    return db.query(AccountLifecycleEvent).filter(
+        AccountLifecycleEvent.event_type == LifecycleEventType.created,
+        AccountLifecycleEvent.disposition == EventDisposition.pending,
+        AccountLifecycleEvent.is_privileged_at_event.is_(True),
+        AccountLifecycleEvent.collection_mode.is_distinct_from("mock"),
+    ).count()
 
 
 @router.get("/events", response_model=Page[LifecycleEventOut])
@@ -159,10 +171,7 @@ def metrics(
         AccountLifecycleEvent.event_type == LifecycleEventType.created,
         AccountLifecycleEvent.is_privileged_at_event.is_(True),
     ).count()
-    pending_privileged = base.filter(
-        AccountLifecycleEvent.disposition == EventDisposition.pending,
-        AccountLifecycleEvent.is_privileged_at_event.is_(True),
-    ).count()
+    pending_privileged = _pending_privileged_count(db)
 
     risk_rows = (
         base.with_entities(

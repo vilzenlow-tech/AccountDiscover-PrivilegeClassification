@@ -3,177 +3,39 @@
 Pure functions first (no DB, no clock), then a thin persistence wrapper.
 Mirrors the compute_activity_status / recompute_all_activity split.
 """
+
 from __future__ import annotations
 
-import fnmatch
-from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.account import Account
-from app.models.account_lifecycle import AccountLifecycleEvent, ExpectedAccountRule
+from app.models.account_lifecycle import (
+    AccountLifecycleEvent,
+    ExpectedAccountRule,
+    LifecycleAssetState,
+)
 from app.models.enums import (
     PRIVILEGED_CLASSES,
     RENAME_DETECTION_PLATFORMS,
-    AuthSource,
     EventDisposition,
     EventRisk,
     LifecycleEventType,
-    Platform,
-    PrincipalType,
 )
 from app.models.notification import Notification
-
-# An account is identified within one asset by name + auth source.
-AccountKey = tuple[str, AuthSource]
-
-_HIGH_VALUE_CRITICALITY = {"high", "crit"}
-_HIGH_VALUE_ENVIRONMENT = {"prod"}
-
-
-@dataclass(frozen=True)
-class LifecycleDiff:
-    created: set[AccountKey] = field(default_factory=set)
-    disappeared: set[AccountKey] = field(default_factory=set)
-    reappeared: set[AccountKey] = field(default_factory=set)
-    renamed: list[tuple[AccountKey, AccountKey]] = field(default_factory=list)
-
-
-def diff_accounts(
-    observed: dict[AccountKey, str | None],
-    known: dict[AccountKey, str | None],
-    previously_gone: set[AccountKey],
-    *,
-    detect_renames: bool = False,
-) -> LifecycleDiff:
-    """Compare an observed account set against what was known for one asset.
-
-    ``observed`` and ``known`` map account key -> native_id (or None).
-    ``previously_gone`` is the set of keys already marked disappeared, so a
-    returning account is reported as reappeared rather than created again.
-
-    A rename consumes exactly one created and one disappeared entry, replacing
-    a misleading delete+create pair with a single accurate event.
-    """
-    created = set(observed) - set(known)
-    disappeared = (set(known) - set(observed)) - previously_gone
-    reappeared = set(observed) & previously_gone
-    renamed: list[tuple[AccountKey, AccountKey]] = []
-
-    if detect_renames:
-        gone_by_native_id: dict[str, AccountKey] = {}
-        for key in disappeared:
-            native_id = known.get(key)
-            if native_id:
-                gone_by_native_id.setdefault(native_id, key)
-
-        for new_key in sorted(created):
-            native_id = observed.get(new_key)
-            if native_id and native_id in gone_by_native_id:
-                old_key = gone_by_native_id.pop(native_id)
-                renamed.append((old_key, new_key))
-                created.discard(new_key)
-                disappeared.discard(old_key)
-
-    return LifecycleDiff(
-        created=created, disappeared=disappeared, reappeared=reappeared, renamed=renamed
-    )
-
-
-def event_risk(
-    is_privileged: bool,
-    criticality: str | None,
-    environment: str | None,
-) -> EventRisk:
-    """Rank an event by privilege against asset value.
-
-    Assets with no criticality or environment fall to the non-high-value
-    branch, which under-reports risk. Asset classification hygiene is a
-    prerequisite for trustworthy severity.
-    """
-    high_value = (
-        (criticality or "").lower() in _HIGH_VALUE_CRITICALITY
-        or (environment or "").lower() in _HIGH_VALUE_ENVIRONMENT
-    )
-    if is_privileged and high_value:
-        return EventRisk.critical
-    if is_privileged:
-        return EventRisk.high
-    if high_value:
-        return EventRisk.medium
-    return EventRisk.low
-
-
-def rule_matches(
-    rule: Any,
-    *,
-    account_name: str,
-    principal_type: PrincipalType,
-    platform: Platform,
-    asset_id: str,
-    asset_tags: dict,
-    now: datetime,
-) -> bool:
-    """Whether an approved expected-account rule covers this account.
-
-    Uses fnmatch globs, never regex: user-supplied regex evaluated against
-    every account name on every scan is a ReDoS vector.
-    """
-    if not rule.active:
-        return False
-    if rule.expires_at is not None and rule.expires_at <= now:
-        return False
-    if not fnmatch.fnmatchcase(account_name, rule.account_name_glob):
-        return False
-
-    allowed_types = rule.match_principal_types
-    if allowed_types and principal_type.value not in allowed_types:
-        return False
-
-    target = rule.target or {}
-    scope = rule.scope
-    if scope == "global":
-        return True
-    if scope == "platform":
-        return target.get("platform") == platform.value
-    if scope == "asset":
-        return str(target.get("asset_id")) == str(asset_id)
-    if scope == "asset_group":
-        return str(asset_id) in {str(item) for item in target.get("asset_ids", [])}
-    if scope == "tag":
-        return (asset_tags or {}).get(target.get("key")) == target.get("value")
-    return False
-
-
-@dataclass(frozen=True)
-class PriorState:
-    known: dict[AccountKey, str | None]
-    previously_gone: set[AccountKey]
-
-
-def load_prior_account_state(db: Session, asset_id) -> PriorState:
-    """Snapshot an asset's account keys before account upserts run."""
-    rows = (
-        db.query(
-            Account.account_name,
-            Account.auth_source,
-            Account.native_id,
-            Account.lifecycle_state,
-        )
-        .filter(Account.asset_id == asset_id)
-        .all()
-    )
-    known: dict[AccountKey, str | None] = {}
-    previously_gone: set[AccountKey] = set()
-    for name, auth_source, native_id, state in rows:
-        key = (name, auth_source)
-        known[key] = native_id
-        if state == "disappeared":
-            previously_gone.add(key)
-    return PriorState(known=known, previously_gone=previously_gone)
+from app.services.lifecycle_core import (
+    AccountKey,
+    diff_accounts,
+    event_risk,
+    rule_matches,
+)
+from app.services.lifecycle_state import PriorState as PriorState
+from app.services.lifecycle_state import (
+    load_prior_account_state as load_prior_account_state,
+)
+from app.services.lifecycle_state import record_observation, sync_live_state
 
 
 def _active_rules(db: Session) -> list[ExpectedAccountRule]:
@@ -181,6 +43,26 @@ def _active_rules(db: Session) -> list[ExpectedAccountRule]:
 
 
 _NOTIFY_SEVERITY = {EventRisk.critical: "critical", EventRisk.high: "warning"}
+
+
+def _asset_rule_tags(asset) -> dict:
+    """Merge managed tag assignments with the legacy JSON tag map."""
+    merged: dict[str, set[str]] = {}
+    for key, value in (getattr(asset, "tags", None) or {}).items():
+        values = value if isinstance(value, (list, tuple, set)) else [value]
+        merged.setdefault(str(key), set()).update(str(item) for item in values)
+    for assignment in getattr(asset, "tag_assignments", []) or []:
+        tag = getattr(assignment, "tag", None)
+        if tag is None or getattr(getattr(tag, "status", None), "value", "active") != "active":
+            continue
+        key = getattr(getattr(tag, "category", None), "value", None)
+        if not key:
+            continue
+        values = {tag.tag_name}
+        if tag.tag_code:
+            values.add(tag.tag_code)
+        merged.setdefault(key, set()).update(values)
+    return merged
 
 
 def _maybe_notify(
@@ -193,7 +75,7 @@ def _maybe_notify(
     collection_mode: str | None,
 ) -> None:
     """Notify only for actionable, high-risk privileged creations."""
-    if collection_mode == "mock" or disposition is not EventDisposition.pending:
+    if collection_mode != "live" or disposition is not EventDisposition.pending:
         return
     severity = _NOTIFY_SEVERITY.get(risk)
     if severity is None:
@@ -204,10 +86,7 @@ def _maybe_notify(
             kind="lifecycle.privileged_account_created",
             severity=severity,
             title=title,
-            body=(
-                f"Risk {risk.value}. Detected by scan-delta; "
-                "review and set a disposition."
-            ),
+            body=(f"Risk {risk.value}. Detected by scan-delta; review and set a disposition."),
             context={
                 "asset_id": str(asset.id),
                 "account_name": account_name,
@@ -226,24 +105,51 @@ def record_lifecycle_events(
     prior: PriorState,
     job_id,
     job_target_id,
+    connector_agent_job_id=None,
+    connector_agent_result_id=None,
     collection_mode: str | None,
     probe_selection_active: bool,
+    account_enumeration_complete: bool = True,
     is_first_scan: bool,
     now: datetime,
 ) -> dict[str, int]:
-    """Write events after a successful full or narrowed account collection."""
+    """Write events and live state after one successful inventory collection."""
     observed: dict[AccountKey, str | None] = {
-        (account.account_name, account.auth_source): account.native_id
-        for account in accounts
+        (account.account_name, account.auth_source): account.native_id for account in accounts
     }
-    if not observed:
+    full_enumeration = not probe_selection_active
+    authoritative = record_observation(
+        db,
+        asset_id=asset.id,
+        now=now,
+        collection_mode=collection_mode,
+        accounts_observed=len(observed),
+        complete=account_enumeration_complete,
+        full=full_enumeration,
+        job_target_id=job_target_id,
+        connector_agent_job_id=connector_agent_job_id,
+        connector_agent_result_id=connector_agent_result_id,
+    )
+    if collection_mode != "live" or not observed:
+        return {}
+    if is_first_scan and not authoritative:
         return {}
 
     by_key = {(account.account_name, account.auth_source): account for account in accounts}
     counts: dict[str, int] = {}
 
-    def emit(event_type, account, key, *, disposition, previous_name=None, rule_id=None):
-        account_id = getattr(account, "id", None)
+    def emit(
+        event_type,
+        account,
+        key,
+        *,
+        disposition,
+        previous_name=None,
+        rule_id=None,
+        snapshot=None,
+        native_id=None,
+    ):
+        account_id = snapshot.account_id if snapshot else getattr(account, "id", None)
         if account_id is not None:
             duplicate_query = db.query(AccountLifecycleEvent.id).filter(
                 AccountLifecycleEvent.account_id == account_id,
@@ -253,31 +159,49 @@ def record_lifecycle_events(
                 duplicate_query = duplicate_query.filter(
                     AccountLifecycleEvent.job_target_id == job_target_id
                 )
-            else:
+            elif connector_agent_result_id is not None:
                 duplicate_query = duplicate_query.filter(
-                    AccountLifecycleEvent.detected_at == now
+                    AccountLifecycleEvent.connector_agent_result_id == connector_agent_result_id
                 )
+            else:
+                duplicate_query = duplicate_query.filter(AccountLifecycleEvent.detected_at == now)
             exists = duplicate_query.first()
             if exists is not None:
                 return False
-        privileged = account.privilege_classification in PRIVILEGED_CLASSES
+        privilege = (
+            snapshot.privilege_classification if snapshot else account.privilege_classification
+        )
+        principal = snapshot.principal_type if snapshot else account.principal_type
+        enabled = snapshot.enabled_status if snapshot else account.enabled_status
+        privileged = privilege in PRIVILEGED_CLASSES
         db.add(
             AccountLifecycleEvent(
                 account_id=account_id,
                 asset_id=asset.id,
+                asset_id_at_event=asset.id,
+                asset_hostname_at_event=asset.hostname,
+                asset_ip_address_at_event=getattr(asset, "ip_address", None),
                 account_name=key[0],
                 previous_account_name=previous_name,
                 auth_source=key[1],
                 platform=asset.platform,
-                native_id=getattr(account, "native_id", None),
+                native_id=(
+                    native_id
+                    if native_id is not None
+                    else snapshot.native_id
+                    if snapshot
+                    else getattr(account, "native_id", None)
+                ),
                 event_type=event_type,
                 detected_at=now,
                 job_id=job_id,
                 job_target_id=job_target_id,
-                privilege_classification_at_event=account.privilege_classification,
+                connector_agent_job_id=connector_agent_job_id,
+                connector_agent_result_id=connector_agent_result_id,
+                privilege_classification_at_event=privilege,
                 is_privileged_at_event=privileged,
-                principal_type_at_event=account.principal_type,
-                enabled_status_at_event=account.enabled_status,
+                principal_type_at_event=principal,
+                enabled_status_at_event=enabled,
                 asset_criticality_at_event=getattr(asset, "criticality", None),
                 asset_environment_at_event=getattr(asset, "environment", None),
                 risk_at_event=event_risk(
@@ -301,11 +225,27 @@ def record_lifecycle_events(
                 key,
                 disposition=EventDisposition.not_applicable,
             )
+            account.lifecycle_state = "present"
+        checkpoint = db.get(LifecycleAssetState, asset.id)
+        if checkpoint is None:
+            checkpoint = LifecycleAssetState(asset_id=asset.id)
+            db.add(checkpoint)
+        checkpoint.authoritative_baseline_at = now
+        sync_live_state(
+            db,
+            asset.id,
+            by_key,
+            set(),
+            destructive=True,
+            prior_snapshots={},
+        )
         db.flush()
         return counts
 
     detect_renames = (
-        asset.platform in RENAME_DETECTION_PLATFORMS and not probe_selection_active
+        asset.platform in RENAME_DETECTION_PLATFORMS
+        and full_enumeration
+        and account_enumeration_complete
     )
     diff = diff_accounts(
         observed,
@@ -325,7 +265,7 @@ def record_lifecycle_events(
         # remain pending rather than disappearing with the suppression system.
         rules = []
 
-    for key in sorted(diff.created):
+    def emit_created(key):
         account = by_key[key]
         disposition = EventDisposition.pending
         rule_id = None
@@ -337,7 +277,7 @@ def record_lifecycle_events(
                     principal_type=account.principal_type,
                     platform=asset.platform,
                     asset_id=str(asset.id),
-                    asset_tags=getattr(asset, "tags", None) or {},
+                    asset_tags=_asset_rule_tags(asset),
                     now=now,
                 ):
                     disposition = EventDisposition.auto_suppressed
@@ -366,8 +306,27 @@ def record_lifecycle_events(
                 disposition=disposition,
                 collection_mode=collection_mode,
             )
+        account.lifecycle_state = "present"
 
-    for key in sorted(diff.reappeared):
+    for key in sorted(diff.created, key=lambda item: (item[0], item[1].value)):
+        emit_created(key)
+
+    for key in sorted(diff.replaced, key=lambda item: (item[0], item[1].value)):
+        account = by_key[key]
+        snapshot = prior.snapshots.get(key)
+        if key not in prior.previously_gone:
+            emit(
+                LifecycleEventType.disappeared,
+                account,
+                key,
+                disposition=EventDisposition.pending,
+                snapshot=snapshot,
+                native_id=prior.known[key],
+            )
+        emit_created(key)
+        account.lifecycle_state = "present"
+
+    for key in sorted(diff.reappeared, key=lambda item: (item[0], item[1].value)):
         account = by_key[key]
         emit(
             LifecycleEventType.reappeared,
@@ -399,8 +358,9 @@ def record_lifecycle_events(
             old.lifecycle_state = "disappeared"
         account.lifecycle_state = "present"
 
-    if not probe_selection_active:
-        for key in sorted(diff.disappeared):
+    destructive = full_enumeration and account_enumeration_complete
+    if destructive:
+        for key in sorted(diff.disappeared, key=lambda item: (item[0], item[1].value)):
             gone = (
                 db.query(Account)
                 .filter(
@@ -417,8 +377,19 @@ def record_lifecycle_events(
                 gone,
                 key,
                 disposition=EventDisposition.pending,
+                snapshot=prior.snapshots.get(key),
+                native_id=prior.known.get(key),
             )
             gone.lifecycle_state = "disappeared"
 
+    state_disappeared = diff.disappeared | {old_key for old_key, _ in diff.renamed}
+    sync_live_state(
+        db,
+        asset.id,
+        by_key,
+        state_disappeared,
+        destructive=destructive,
+        prior_snapshots=prior.snapshots,
+    )
     db.flush()
     return counts

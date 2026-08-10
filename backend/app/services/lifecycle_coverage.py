@@ -3,6 +3,7 @@
 A creation count without coverage is not evidence: "0 new privileged accounts"
 is otherwise indistinguishable from "we scanned nothing".
 """
+
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
@@ -11,9 +12,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.models.account_lifecycle import LifecycleObservation
 from app.models.asset import Asset
-from app.models.enums import JobStatus
-from app.models.job import DiscoveryJobTarget
 
 _STALE_ID_CAP = 100
 
@@ -43,19 +43,25 @@ def coverage_percent(in_sla: int, total: int) -> float:
 def compute_coverage(
     db: Session, *, sla_days: int | None = None, now: datetime | None = None
 ) -> dict:
-    """Compute scan coverage from the latest successful target for each asset."""
+    """Compute current freshness from explicit eligible account observations."""
     now = now or datetime.now(UTC)
     sla_days = sla_days if sla_days is not None else get_settings().lifecycle_coverage_sla_days
     _validate_sla_days(sla_days)
 
     last_success = dict(
-        db.query(DiscoveryJobTarget.asset_id, func.max(DiscoveryJobTarget.finished_at))
-        .filter(DiscoveryJobTarget.status == JobStatus.success)
-        .group_by(DiscoveryJobTarget.asset_id)
+        db.query(LifecycleObservation.asset_id, func.max(LifecycleObservation.observed_at))
+        .filter(LifecycleObservation.eligible.is_(True))
+        .group_by(LifecycleObservation.asset_id)
         .all()
     )
 
-    asset_ids = [row[0] for row in db.query(Asset.id).order_by(Asset.id).all()]
+    asset_ids = [
+        row[0]
+        for row in db.query(Asset.id)
+        .filter(Asset.discovery_enabled.is_(True))
+        .order_by(Asset.id)
+        .all()
+    ]
     in_sla, stale, never = 0, [], 0
     for asset_id in asset_ids:
         successful_at = last_success.get(asset_id)
@@ -68,6 +74,12 @@ def compute_coverage(
             stale.append(str(asset_id))
 
     return {
+        "as_of": now.isoformat(),
+        "basis": "latest_eligible_account_enumeration_freshness",
+        "basis_definition": (
+            "Current point-in-time freshness of the latest live, non-empty, "
+            "complete, full account enumeration; not historical interval coverage."
+        ),
         "sla_days": sla_days,
         "assets_total": len(asset_ids),
         "assets_in_sla": in_sla,

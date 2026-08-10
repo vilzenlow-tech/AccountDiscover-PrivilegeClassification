@@ -1008,9 +1008,12 @@ class TestLifecycle:
         asset_id: str | None = None,
     ) -> uuid.UUID:
         with TestSessionLocal() as db:
+            frozen_asset_id = uuid.UUID(str(asset_id)) if asset_id else uuid.UUID(int=0)
             event = AccountLifecycleEvent(
                 id=event_id,
                 asset_id=asset_id,
+                asset_id_at_event=frozen_asset_id,
+                asset_hostname_at_event=f"snapshot-{name}",
                 account_name=name,
                 auth_source=AuthSource.local,
                 platform=platform,
@@ -1289,7 +1292,7 @@ class TestLifecycle:
             "disappeared": 1,
             "renamed": 1,
             "pending": 2,
-            "pending_privileged": 2,
+            "pending_privileged": 1,
         }
 
     def test_metrics_requires_auth(self, client):
@@ -1998,6 +2001,8 @@ class TestExpectedAccounts:
         with TestSessionLocal() as db:
             event = AccountLifecycleEvent(
                 asset_id=uuid.UUID(_seed_db["asset_id"]),
+                asset_id_at_event=uuid.UUID(_seed_db["asset_id"]),
+                asset_hostname_at_event="test-rhel-01.local",
                 account_name="svc_retained",
                 auth_source=AuthSource.local,
                 platform=Platform.rhel,

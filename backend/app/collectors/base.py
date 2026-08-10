@@ -193,6 +193,9 @@ class CollectionResult:
     probes: list[ProbeResult]
     accounts: list[NormalizedAccount]
     warnings: list[str] = field(default_factory=list)
+    # False means account-producing probes returned only a partial view. The
+    # inventory remains useful, but absence-based lifecycle transitions are unsafe.
+    account_enumeration_complete: bool = True
     # Set by SSH collectors on live runs: SHA-256 host-key fingerprint observed
     # during the session (base64, no padding).  The scan service persists this
     # back to asset.ssh_host_fingerprint for TOFU verification on future scans.

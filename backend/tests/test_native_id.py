@@ -50,6 +50,22 @@ def test_windows_mock_local_users_carry_sid_as_native_id():
     )
 
 
+def test_windows_domain_gmsa_and_computer_principals_carry_sid_as_native_id():
+    result = WindowsCollector().collect_mock(_target(Platform.windows))
+    sid_principals = [
+        account
+        for account in result.accounts
+        if account.source_type in {"windows_domain", "windows_gmsa", "windows_computer"}
+        and (account.evidence_summary or {}).get("sid")
+    ]
+
+    assert sid_principals, "mock must cover SID-backed non-local Windows principals"
+    assert all(
+        account.native_id == account.evidence_summary["sid"]
+        for account in sid_principals
+    )
+
+
 def test_database_mocks_map_platform_native_identifiers():
     oracle = OracleDBCollector().collect_mock(_target(Platform.oracle_db))
     mssql = MSSQLCollector().collect_mock(_target(Platform.mssql))
