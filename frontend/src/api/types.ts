@@ -696,16 +696,22 @@ export type ExpectedAccountRule = {
   active: boolean
 }
 
-export type ExpectedAccountRuleCreate = {
+type ExpectedAccountRuleCreateBase = {
   name: string
   description?: string | null
-  scope?: ExpectedAccountScope
-  target?: Record<string, unknown>
   account_name_glob: string
   match_principal_types?: PrincipalType[] | null
   approved_by: string
   expires_at?: string | null
 }
+
+export type ExpectedAccountRuleCreate = ExpectedAccountRuleCreateBase & (
+  | { scope?: 'global'; target?: Record<string, never> }
+  | { scope: 'platform'; target: { platform: Platform } }
+  | { scope: 'asset'; target: { asset_id: string } }
+  | { scope: 'asset_group'; target: { asset_ids: [string, ...string[]] } }
+  | { scope: 'tag'; target: { key: string; value: string } }
+)
 
 export type ExpectedAccountFilters = {
   active?: boolean
