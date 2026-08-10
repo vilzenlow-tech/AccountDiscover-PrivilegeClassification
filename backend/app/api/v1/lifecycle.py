@@ -87,6 +87,13 @@ def _apply_filters(
     return query
 
 
+def _daily_bucket(dialect_name: str):
+    timestamp = AccountLifecycleEvent.detected_at
+    if dialect_name == "postgresql":
+        timestamp = func.timezone("UTC", timestamp)
+    return func.date(timestamp)
+
+
 @router.get("/events", response_model=Page[LifecycleEventOut])
 def list_events(
     event_type: LifecycleEventType | None = None,
@@ -104,6 +111,8 @@ def list_events(
     db: Session = Depends(get_db),
     _: Principal = Depends(get_current_principal),
 ):
+    if date_from is not None and date_to is not None and _utc(date_from) > _utc(date_to):
+        raise HTTPException(status_code=422, detail="date_from must be before or equal to date_to")
     query = _apply_filters(
         db.query(AccountLifecycleEvent),
         event_type=event_type,
@@ -119,7 +128,10 @@ def list_events(
     )
     total = query.count()
     items = (
-        query.order_by(AccountLifecycleEvent.detected_at.desc()).offset(offset).limit(limit).all()
+        query.order_by(AccountLifecycleEvent.detected_at.desc(), AccountLifecycleEvent.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
     )
     return Page(items=items, total=total, limit=limit, offset=offset)
 
@@ -189,7 +201,7 @@ def metrics(
             platform_counts["privileged"] += row_count
             scope_counts["privileged"] += row_count
 
-    day = func.date(AccountLifecycleEvent.detected_at)
+    day = _daily_bucket(db.get_bind().dialect.name)
     series_rows = (
         base.filter(AccountLifecycleEvent.event_type == LifecycleEventType.created)
         .with_entities(

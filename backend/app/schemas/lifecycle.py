@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import (
     AuthSource,
@@ -57,7 +57,7 @@ class LifecycleEventOut(BaseModel):
 class DispositionRequest(BaseModel):
     disposition: EventDisposition
     note: str | None = None
-    ticket_reference: str | None = None
+    ticket_reference: str | None = Field(default=None, max_length=128)
 
     @field_validator("disposition")
     @classmethod
@@ -69,4 +69,11 @@ class DispositionRequest(BaseModel):
 
 
 class BulkDispositionRequest(DispositionRequest):
-    event_ids: list[uuid.UUID]
+    event_ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+
+    @field_validator("event_ids")
+    @classmethod
+    def _must_not_contain_duplicates(cls, value: list[uuid.UUID]) -> list[uuid.UUID]:
+        if len(value) != len(set(value)):
+            raise ValueError("event_ids must not contain duplicates")
+        return value

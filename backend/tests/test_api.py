@@ -998,6 +998,7 @@ class TestLifecycle:
         *,
         name: str,
         detected_at: datetime,
+        event_id: uuid.UUID | None = None,
         platform: Platform = Platform.windows,
         event_type: LifecycleEventType = LifecycleEventType.created,
         privileged: bool = False,
@@ -1008,6 +1009,7 @@ class TestLifecycle:
     ) -> uuid.UUID:
         with TestSessionLocal() as db:
             event = AccountLifecycleEvent(
+                id=event_id,
                 asset_id=asset_id,
                 account_name=name,
                 auth_source=AuthSource.local,
@@ -1118,6 +1120,34 @@ class TestLifecycle:
             "api-lifecycle-live-mysql-created"
         ]
 
+    def test_events_tied_timestamps_have_stable_non_overlapping_pages(
+        self, client, admin_token
+    ):
+        detected_at = datetime.now(UTC).replace(microsecond=0)
+        inserted_ids = [uuid.UUID(int=value) for value in (2, 3, 1)]
+        expected_ids = [uuid.UUID(int=value) for value in (3, 2, 1)]
+        for event_id in inserted_ids:
+            self._seed_event(
+                event_id=event_id,
+                name=f"api-lifecycle-tied-{event_id.int}",
+                detected_at=detected_at,
+            )
+
+        first = client.get(
+            "/api/v1/lifecycle/events?limit=2&offset=0",
+            headers=self._headers(admin_token),
+        ).json()
+        second = client.get(
+            "/api/v1/lifecycle/events?limit=2&offset=2",
+            headers=self._headers(admin_token),
+        ).json()
+
+        first_ids = [item["id"] for item in first["items"]]
+        second_ids = [item["id"] for item in second["items"]]
+        assert first_ids == [str(expected_ids[0]), str(expected_ids[1])]
+        assert second_ids == [str(expected_ids[2])]
+        assert len(set(first_ids + second_ids)) == 3
+
     def test_events_filter_by_event_type(self, client, admin_token, _seed_db):
         self._seed_standard_events(_seed_db["asset_id"])
         r = client.get(
@@ -1210,6 +1240,17 @@ class TestLifecycle:
             "api-lifecycle-live-mysql-created",
         ]
 
+    def test_events_rejects_contradictory_date_range(self, client, admin_token):
+        r = client.get(
+            "/api/v1/lifecycle/events",
+            params={
+                "date_from": "2026-08-11T00:00:00Z",
+                "date_to": "2026-08-10T23:59:59Z",
+            },
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 422
+
     def test_events_rejects_unknown_event_type(self, client, admin_token):
         r = client.get(
             "/api/v1/lifecycle/events?event_type=not_a_type",
@@ -1251,6 +1292,18 @@ class TestLifecycle:
             "pending_privileged": 2,
         }
 
+    def test_metrics_requires_auth(self, client):
+        r = client.get("/api/v1/lifecycle/metrics")
+        assert r.status_code == 401
+
+    def test_viewer_and_auditor_can_read_events_and_metrics(
+        self, client, viewer_token, auditor_token
+    ):
+        for token in (viewer_token, auditor_token):
+            headers = self._headers(token)
+            assert client.get("/api/v1/lifecycle/events", headers=headers).status_code == 200
+            assert client.get("/api/v1/lifecycle/metrics", headers=headers).status_code == 200
+
     def test_metrics_includes_scope_platform_and_daily_timeseries(
         self, client, admin_token, _seed_db
     ):
@@ -1281,6 +1334,40 @@ class TestLifecycle:
             "normal": 1,
             "privileged": 0,
         }
+
+    def test_metrics_daily_series_splits_events_across_midnight_utc(
+        self, client, admin_token
+    ):
+        midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        before = midnight - timedelta(minutes=1)
+        after = midnight + timedelta(minutes=1)
+        self._seed_event(name="api-lifecycle-before-midnight", detected_at=before)
+        self._seed_event(
+            name="api-lifecycle-after-midnight",
+            detected_at=after,
+            privileged=True,
+        )
+
+        r = client.get(
+            "/api/v1/lifecycle/metrics", headers=self._headers(admin_token)
+        )
+        assert r.status_code == 200
+        series = {point["date"]: point for point in r.json()["timeseries"]}
+        assert series[before.date().isoformat()]["normal"] == 1
+        assert series[after.date().isoformat()]["privileged"] == 1
+
+    def test_metrics_postgresql_daily_bucket_explicitly_converts_to_utc(self):
+        from sqlalchemy.dialects import postgresql
+
+        from app.api.v1.lifecycle import _daily_bucket
+
+        compiled = str(
+            _daily_bucket("postgresql").compile(
+                dialect=postgresql.dialect(),
+                compile_kwargs={"literal_binds": True},
+            )
+        )
+        assert "timezone('UTC', account_lifecycle_events.detected_at)" in compiled
 
     def test_viewer_cannot_set_disposition(self, client, viewer_token):
         event_id = self._seed_event(
@@ -1331,6 +1418,40 @@ class TestLifecycle:
             ).one()
             assert audit.actor_email == "admin@test.local"
             assert audit.context == {"disposition": "unauthorized_revoked"}
+
+    def test_disposition_accepts_ticket_reference_at_database_limit(
+        self, client, admin_token
+    ):
+        event_id = self._seed_event(
+            name="api-lifecycle-ticket-max", detected_at=datetime.now(UTC)
+        )
+        ticket_reference = "T" * 128
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={
+                "disposition": "accepted_risk",
+                "ticket_reference": ticket_reference,
+            },
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert r.json()["ticket_reference"] == ticket_reference
+
+    def test_disposition_rejects_ticket_reference_above_database_limit(
+        self, client, admin_token
+    ):
+        event_id = self._seed_event(
+            name="api-lifecycle-ticket-too-long", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={
+                "disposition": "accepted_risk",
+                "ticket_reference": "T" * 129,
+            },
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 422
 
     def test_security_analyst_can_set_disposition(self, client, analyst_token):
         event_id = self._seed_event(
@@ -1383,6 +1504,57 @@ class TestLifecycle:
                 headers=self._headers(token),
             )
             assert r.status_code == 403
+
+    @pytest.mark.parametrize(
+        "event_ids",
+        [
+            [],
+            [str(uuid.UUID(int=value)) for value in range(501)],
+            [str(uuid.UUID(int=1)), str(uuid.UUID(int=1))],
+        ],
+        ids=["empty", "over-limit", "duplicate"],
+    )
+    def test_bulk_disposition_rejects_ambiguous_or_unbounded_event_ids(
+        self, client, admin_token, event_ids
+    ):
+        r = client.post(
+            "/api/v1/lifecycle/events/disposition-bulk",
+            json={"event_ids": event_ids, "disposition": "accepted_risk"},
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 422
+
+    def test_security_analyst_bulk_disposition_persists_metadata_and_audit_identity(
+        self, client, analyst_token
+    ):
+        event_id = self._seed_event(
+            name="api-lifecycle-analyst-bulk", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            "/api/v1/lifecycle/events/disposition-bulk",
+            json={
+                "event_ids": [str(event_id)],
+                "disposition": "accepted_risk",
+                "note": "Analyst approved",
+                "ticket_reference": "RISK-128",
+            },
+            headers=self._headers(analyst_token),
+        )
+        assert r.status_code == 200
+        assert r.json() == {"updated": 1}
+        with TestSessionLocal() as db:
+            event = db.get(AccountLifecycleEvent, event_id)
+            assert event.disposition == EventDisposition.accepted_risk
+            assert event.disposition_at is not None
+            assert event.disposition_by == "analyst@test.local"
+            assert event.disposition_note == "Analyst approved"
+            assert event.ticket_reference == "RISK-128"
+            analyst = db.query(User).filter(User.email == "analyst@test.local").one()
+            audit = db.query(AuditLog).filter(
+                AuditLog.action == "lifecycle.disposition_bulk"
+            ).one()
+            assert audit.actor_id == str(analyst.id)
+            assert audit.actor_email == "analyst@test.local"
 
     def test_bulk_disposition_updates_found_ids_and_audits_partial_request(
         self, client, admin_token
