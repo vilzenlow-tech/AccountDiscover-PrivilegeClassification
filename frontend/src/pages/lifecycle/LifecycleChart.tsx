@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 import type { LifecycleTimeseriesPoint } from '../../api/types'
 import { stackedAreaGeometry } from './chartGeometry'
 
@@ -10,6 +12,10 @@ const PADDING = 28
  * keeps axis labels readable on narrow screens without escaping its panel.
  */
 export default function LifecycleChart({ points }: { points: LifecycleTimeseriesPoint[] }) {
+  const chartId = useId()
+  const titleId = `${chartId}-title`
+  const descriptionId = `${chartId}-description`
+  const hatchId = `${chartId}-privileged-hatch`
   const geometry = stackedAreaGeometry(points, {
     width: WIDTH,
     height: HEIGHT,
@@ -26,21 +32,34 @@ export default function LifecycleChart({ points }: { points: LifecycleTimeseries
   }
 
   const labelStep = Math.ceil(geometry.xTicks.length / 8)
+  const dates = points.map(({ date }) => date).sort()
+  const totals = points.reduce(
+    (sum, point) => ({
+      normal: sum.normal + point.normal,
+      privileged: sum.privileged + point.privileged,
+    }),
+    { normal: 0, privileged: 0 },
+  )
+  const summary = `${dates[0]} to ${dates[dates.length - 1]}: ${totals.normal} normal account creations and ${totals.privileged} privileged (PID) account creations.`
 
   return (
     <div className="overflow-x-auto px-4 py-4">
       <svg
-        className="block min-w-[36rem]"
+        className="block h-auto w-full min-w-[45rem]"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        width="100%"
+        width={WIDTH}
         height={HEIGHT}
         role="img"
-        aria-labelledby="lifecycle-chart-title lifecycle-chart-description"
+        aria-labelledby={`${titleId} ${descriptionId}`}
       >
-        <title id="lifecycle-chart-title">Account creations over time</title>
-        <desc id="lifecycle-chart-description">
-          Daily account creations split into normal accounts and privileged PID accounts.
-        </desc>
+        <title id={titleId}>Account creations over time</title>
+        <desc id={descriptionId}>{summary}</desc>
+        <defs>
+          <pattern id={hatchId} width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8" fill="#fee2e2" />
+            <path d="M -2 2 L 2 -2 M 0 8 L 8 0 M 6 10 L 10 6" stroke="#b91c1c" strokeWidth="2" />
+          </pattern>
+        </defs>
 
         {geometry.yTicks.map((tick, index) => (
           <g key={`y-${tick.label}-${index}`}>
@@ -59,15 +78,19 @@ export default function LifecycleChart({ points }: { points: LifecycleTimeseries
         ))}
 
         <path
-          fill="#bfdbfe"
-          stroke="#60a5fa"
-          strokeWidth={1}
+          data-series="normal"
+          data-layer="1"
+          fill="#dbeafe"
+          stroke="#1d4ed8"
+          strokeWidth={2}
           d={geometry.normalPath}
         />
         <path
-          fill="#fecaca"
-          stroke="#ef4444"
-          strokeWidth={1}
+          data-series="privileged"
+          data-layer="2"
+          fill={`url(#${hatchId})`}
+          stroke="#b91c1c"
+          strokeWidth={2}
           d={geometry.privilegedPath}
         />
 
@@ -87,19 +110,38 @@ export default function LifecycleChart({ points }: { points: LifecycleTimeseries
         )}
       </svg>
 
+      <table className="sr-only">
+        <caption>Account creations by supplied date</caption>
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col">Normal accounts</th>
+            <th scope="col">Privileged (PID) accounts</th>
+          </tr>
+        </thead>
+        <tbody>
+          {points.map((point, index) => (
+            <tr key={`${point.date}-${index}`}>
+              <th scope="row">{point.date}</th>
+              <td>{point.normal}</td>
+              <td>{point.privileged}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
       <div className="mt-2 flex flex-wrap gap-4 px-1 text-xs text-slate-600">
-        <span className="flex items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className="inline-block h-2.5 w-2.5 rounded-sm bg-blue-200 ring-1 ring-blue-400"
-          />
+        <span data-legend-series="normal" data-encoding="solid" className="flex items-center gap-1.5">
+          <svg aria-hidden="true" className="h-3 w-4" viewBox="0 0 16 12">
+            <rect x="1" y="1" width="14" height="10" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="2" />
+          </svg>
           Normal accounts
         </span>
-        <span className="flex items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className="inline-block h-2.5 w-2.5 rounded-sm bg-red-200 ring-1 ring-red-500"
-          />
+        <span data-legend-series="privileged" data-encoding="hatch" className="flex items-center gap-1.5">
+          <svg aria-hidden="true" className="h-3 w-4" viewBox="0 0 16 12">
+            <rect x="1" y="1" width="14" height="10" fill="#fee2e2" stroke="#b91c1c" strokeWidth="2" />
+            <path d="M 1 8 L 7 2 M 6 11 L 15 2 M 12 11 L 15 8" stroke="#b91c1c" strokeWidth="1.5" />
+          </svg>
           Privileged (PID)
         </span>
       </div>
