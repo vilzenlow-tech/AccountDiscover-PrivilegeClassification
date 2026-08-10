@@ -11,6 +11,7 @@ from app.collectors.oracle_db import OracleDBCollector
 from app.collectors.postgresql import PostgreSQLCollector
 from app.collectors.windows import WindowsCollector
 from app.db import Base
+from app.models.account import Account
 from app.models.asset import Asset
 from app.models.enums import Platform
 from app.services.scan_service import _upsert_accounts
@@ -57,12 +58,15 @@ def test_database_mocks_map_platform_native_identifiers():
     assert next(account for account in oracle.accounts if account.account_name == "SYS").native_id == "0"
     assert next(account for account in mssql.accounts if account.account_name == "sa").native_id == "0x01"
     assert next(account for account in postgresql.accounts if account.account_name == "postgres").native_id == "10"
+    mssql_probe = next(probe for probe in mssql.probes if probe.probe_key == "server_logins")
+    assert "AS sid_hex" in mssql_probe.command
 
 
 def test_upsert_persists_native_id(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{tmp_path / 'native_id.db'}")
     Base.metadata.create_all(bind=engine)
-    session = sessionmaker(bind=engine, autoflush=False)()
+    Session = sessionmaker(bind=engine, autoflush=False)
+    session = Session()
     monkeypatch.setattr(
         "app.services.scan_service.get_settings",
         lambda: type("Settings", (), {"collector_mode": "mock"})(),
@@ -88,7 +92,14 @@ def test_upsert_persists_native_id(tmp_path, monkeypatch):
             ),
         )
 
-        assert rows[0].native_id == "S-1-5-21-1234-5678-9012-1001"
+        account_id = rows[0].id
+        session.commit()
+        session.close()
+
+        with Session() as reloaded_session:
+            reloaded = reloaded_session.get(Account, account_id)
+            assert reloaded is not None
+            assert reloaded.native_id == "S-1-5-21-1234-5678-9012-1001"
     finally:
         session.close()
         Base.metadata.drop_all(bind=engine)

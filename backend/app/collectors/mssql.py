@@ -77,7 +77,9 @@ class MSSQLCollector(BaseCollector):
         probes_out = [
             probe(
                 "server_logins",
-                "SELECT name, type_desc AS type, is_disabled, default_database_name FROM sys.server_principals WHERE type IN ('S','U','G')",
+                "SELECT name, type_desc AS type, is_disabled, default_database_name, "
+                "CONVERT(varchar(85), sid, 1) AS sid_hex "
+                "FROM sys.server_principals WHERE type IN ('S','U','G')",
                 server_logins,
             ),
             probe(
