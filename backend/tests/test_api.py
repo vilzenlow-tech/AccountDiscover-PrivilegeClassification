@@ -5,7 +5,8 @@ instance is required in CI. Celery tasks are mocked to execute synchronously.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,8 +22,9 @@ from app.models.user import Role, User
 from app.models.account import Account
 from app.models.asset import Asset
 from app.models.audit import AuditLog
+from app.models.account_lifecycle import AccountLifecycleEvent
 from app.models.connector import Connector, Credential
-from app.models.enums import AuthSource, EnabledStatus, InteractiveStatus, Platform, PrincipalType, PrivilegeClass, ConnectorKind, VaultBackend
+from app.models.enums import AuthSource, EnabledStatus, EventDisposition, EventRisk, InteractiveStatus, LifecycleEventType, Platform, PrincipalType, PrivilegeClass, ConnectorKind, VaultBackend
 from app.models.finding import PrivilegeFinding
 from app.models.rule import ClassificationRule
 from app.rules_engine.builtin_rules import BUILTIN_RULES
@@ -101,7 +103,13 @@ def _seed_db():
             roles=[auditor_role],
             must_change_password=False,
         )
-        db.add_all([admin_user, viewer_user, auditor_user])
+        analyst_user = User(
+            email="analyst@test.local",
+            password_hash=hash_password("TestPass123!"),
+            roles=[analyst_role],
+            must_change_password=False,
+        )
+        db.add_all([admin_user, viewer_user, auditor_user, analyst_user])
         db.flush()
 
         asset = Asset(
@@ -116,7 +124,7 @@ def _seed_db():
         for rd in BUILTIN_RULES[:5]:
             db.add(ClassificationRule(**rd))
         db.commit()
-        return {"admin_email": "admin@test.local", "viewer_email": "viewer@test.local", "auditor_email": "auditor@test.local", "asset_id": str(asset.id)}
+        return {"admin_email": "admin@test.local", "viewer_email": "viewer@test.local", "auditor_email": "auditor@test.local", "analyst_email": "analyst@test.local", "asset_id": str(asset.id)}
 
 
 @pytest.fixture
@@ -141,6 +149,13 @@ def viewer_token(client, _seed_db):
 @pytest.fixture
 def auditor_token(client, _seed_db):
     r = client.post("/api/v1/auth/login", json={"email": _seed_db["auditor_email"], "password": "TestPass123!"})
+    assert r.status_code == 200
+    return r.json()["access_token"]
+
+
+@pytest.fixture
+def analyst_token(client, _seed_db):
+    r = client.post("/api/v1/auth/login", json={"email": _seed_db["analyst_email"], "password": "TestPass123!"})
     assert r.status_code == 200
     return r.json()["access_token"]
 
@@ -959,3 +974,455 @@ class TestHousekeepingExport:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert r.status_code == 200
+
+
+class TestLifecycle:
+    @pytest.fixture(autouse=True)
+    def _clean_lifecycle_rows(self):
+        with TestSessionLocal() as db:
+            db.query(AccountLifecycleEvent).delete()
+            db.query(AuditLog).filter(AuditLog.action.like("lifecycle.%")).delete(
+                synchronize_session=False
+            )
+            db.commit()
+        yield
+        with TestSessionLocal() as db:
+            db.query(AccountLifecycleEvent).delete()
+            db.query(AuditLog).filter(AuditLog.action.like("lifecycle.%")).delete(
+                synchronize_session=False
+            )
+            db.commit()
+
+    @staticmethod
+    def _seed_event(
+        *,
+        name: str,
+        detected_at: datetime,
+        platform: Platform = Platform.windows,
+        event_type: LifecycleEventType = LifecycleEventType.created,
+        privileged: bool = False,
+        risk: EventRisk = EventRisk.low,
+        disposition: EventDisposition = EventDisposition.pending,
+        collection_mode: str | None = "live",
+        asset_id: str | None = None,
+    ) -> uuid.UUID:
+        with TestSessionLocal() as db:
+            event = AccountLifecycleEvent(
+                asset_id=asset_id,
+                account_name=name,
+                auth_source=AuthSource.local,
+                platform=platform,
+                native_id=f"native-{name}",
+                event_type=event_type,
+                detected_at=detected_at,
+                privilege_classification_at_event=(
+                    PrivilegeClass.full_admin
+                    if privileged
+                    else PrivilegeClass.non_privileged
+                ),
+                is_privileged_at_event=privileged,
+                principal_type_at_event=PrincipalType.human,
+                enabled_status_at_event=EnabledStatus.enabled,
+                asset_criticality_at_event="high" if privileged else "low",
+                asset_environment_at_event="prod" if privileged else "test",
+                risk_at_event=risk,
+                collection_mode=collection_mode,
+                disposition=disposition,
+            )
+            db.add(event)
+            db.commit()
+            return event.id
+
+    def _seed_standard_events(self, asset_id: str):
+        now = datetime.now(UTC).replace(microsecond=0)
+        rows = {
+            "live_windows_created": (
+                now - timedelta(minutes=1),
+                self._seed_event(
+                    name="api-lifecycle-live-windows-created",
+                    detected_at=now - timedelta(minutes=1),
+                    platform=Platform.windows,
+                    privileged=True,
+                    risk=EventRisk.critical,
+                    asset_id=asset_id,
+                ),
+            ),
+            "live_mysql_created": (
+                now - timedelta(days=2),
+                self._seed_event(
+                    name="api-lifecycle-live-mysql-created",
+                    detected_at=now - timedelta(days=2),
+                    platform=Platform.mysql,
+                    risk=EventRisk.medium,
+                    disposition=EventDisposition.expected_provisioned,
+                ),
+            ),
+            "real_mysql_disappeared": (
+                now - timedelta(days=3),
+                self._seed_event(
+                    name="api-lifecycle-real-mysql-disappeared",
+                    detected_at=now - timedelta(days=3),
+                    platform=Platform.mysql,
+                    event_type=LifecycleEventType.disappeared,
+                    risk=EventRisk.low,
+                    disposition=EventDisposition.accepted_risk,
+                    collection_mode=None,
+                ),
+            ),
+            "live_rhel_renamed": (
+                now - timedelta(days=4),
+                self._seed_event(
+                    name="api-lifecycle-live-rhel-renamed",
+                    detected_at=now - timedelta(days=4),
+                    platform=Platform.rhel,
+                    event_type=LifecycleEventType.renamed,
+                    privileged=True,
+                    risk=EventRisk.high,
+                ),
+            ),
+            "mock_mysql_created": (
+                now,
+                self._seed_event(
+                    name="api-lifecycle-mock-mysql-created",
+                    detected_at=now,
+                    platform=Platform.mysql,
+                    privileged=True,
+                    risk=EventRisk.critical,
+                    collection_mode="mock",
+                ),
+            ),
+        }
+        return rows
+
+    @staticmethod
+    def _headers(token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_events_requires_auth(self, client):
+        r = client.get("/api/v1/lifecycle/events")
+        assert r.status_code == 401
+
+    def test_events_returns_page(self, client, admin_token, _seed_db):
+        self._seed_standard_events(_seed_db["asset_id"])
+        r = client.get(
+            "/api/v1/lifecycle/events?limit=1&offset=1",
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert {"items", "total", "limit", "offset"}.issubset(body.keys())
+        assert body["total"] == 4
+        assert body["limit"] == 1
+        assert body["offset"] == 1
+        assert [item["account_name"] for item in body["items"]] == [
+            "api-lifecycle-live-mysql-created"
+        ]
+
+    def test_events_filter_by_event_type(self, client, admin_token, _seed_db):
+        self._seed_standard_events(_seed_db["asset_id"])
+        r = client.get(
+            "/api/v1/lifecycle/events?event_type=created",
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert {item["account_name"] for item in r.json()["items"]} == {
+            "api-lifecycle-live-windows-created",
+            "api-lifecycle-live-mysql-created",
+        }
+
+    def test_events_filter_real_rows_across_supported_dimensions(
+        self, client, admin_token, _seed_db
+    ):
+        rows = self._seed_standard_events(_seed_db["asset_id"])
+        start = rows["live_mysql_created"][0]
+        end = rows["live_windows_created"][0]
+        plus_eight = timezone(timedelta(hours=8))
+        params = {
+            "event_type": "created",
+            "is_privileged": "true",
+            "risk": "critical",
+            "disposition": "pending",
+            "scope": "os",
+            "platform": "windows",
+            "asset_id": _seed_db["asset_id"],
+            "date_from": start.astimezone(plus_eight).isoformat(),
+            "date_to": end.astimezone(plus_eight).isoformat(),
+            "collection_mode": "live",
+        }
+        r = client.get(
+            "/api/v1/lifecycle/events",
+            params=params,
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert r.json()["total"] == 1
+        assert r.json()["items"][0]["account_name"] == (
+            "api-lifecycle-live-windows-created"
+        )
+
+    def test_events_scope_maps_os_and_database_platforms(
+        self, client, admin_token, _seed_db
+    ):
+        self._seed_standard_events(_seed_db["asset_id"])
+        os_page = client.get(
+            "/api/v1/lifecycle/events?scope=os",
+            headers=self._headers(admin_token),
+        ).json()
+        db_page = client.get(
+            "/api/v1/lifecycle/events?scope=db",
+            headers=self._headers(admin_token),
+        ).json()
+        assert {item["platform"] for item in os_page["items"]} == {"windows", "rhel"}
+        assert {item["platform"] for item in db_page["items"]} == {"mysql"}
+        assert db_page["total"] == 2
+
+    def test_events_exclude_mock_by_default_and_allow_explicit_mock_filter(
+        self, client, admin_token, _seed_db
+    ):
+        self._seed_standard_events(_seed_db["asset_id"])
+        default_page = client.get(
+            "/api/v1/lifecycle/events", headers=self._headers(admin_token)
+        ).json()
+        mock_page = client.get(
+            "/api/v1/lifecycle/events?collection_mode=mock",
+            headers=self._headers(admin_token),
+        ).json()
+        assert all(item["collection_mode"] != "mock" for item in default_page["items"])
+        assert [item["account_name"] for item in mock_page["items"]] == [
+            "api-lifecycle-mock-mysql-created"
+        ]
+
+    def test_events_date_boundaries_are_inclusive_and_normalized_to_utc(
+        self, client, admin_token, _seed_db
+    ):
+        rows = self._seed_standard_events(_seed_db["asset_id"])
+        plus_eight = timezone(timedelta(hours=8))
+        date_from = rows["live_mysql_created"][0].astimezone(plus_eight).isoformat()
+        date_to = rows["live_windows_created"][0].astimezone(plus_eight).isoformat()
+        r = client.get(
+            "/api/v1/lifecycle/events",
+            params={"date_from": date_from, "date_to": date_to},
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert [item["account_name"] for item in r.json()["items"]] == [
+            "api-lifecycle-live-windows-created",
+            "api-lifecycle-live-mysql-created",
+        ]
+
+    def test_events_rejects_unknown_event_type(self, client, admin_token):
+        r = client.get(
+            "/api/v1/lifecycle/events?event_type=not_a_type",
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 422
+
+    @pytest.mark.parametrize(
+        "query",
+        ["scope=network", "collection_mode=synthetic"],
+    )
+    def test_events_rejects_malformed_scope_and_collection_mode(
+        self, client, admin_token, query
+    ):
+        r = client.get(
+            f"/api/v1/lifecycle/events?{query}",
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 422
+
+    def test_metrics_includes_coverage_beside_counts(
+        self, client, admin_token, _seed_db
+    ):
+        self._seed_standard_events(_seed_db["asset_id"])
+        r = client.get(
+            "/api/v1/lifecycle/metrics", headers=self._headers(admin_token)
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert "coverage" in body, "counts must never be shown without coverage"
+        assert "coverage_pct" in body["coverage"]
+        assert body["totals"] == {
+            "created": 2,
+            "created_privileged": 1,
+            "created_normal": 1,
+            "disappeared": 1,
+            "renamed": 1,
+            "pending": 2,
+            "pending_privileged": 2,
+        }
+
+    def test_metrics_includes_scope_platform_and_daily_timeseries(
+        self, client, admin_token, _seed_db
+    ):
+        rows = self._seed_standard_events(_seed_db["asset_id"])
+        r = client.get(
+            "/api/v1/lifecycle/metrics", headers=self._headers(admin_token)
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["by_scope"] == {
+            "os": {"created": 1, "privileged": 1},
+            "db": {"created": 1, "privileged": 0},
+        }
+        assert body["by_platform"] == [
+            {"platform": "mysql", "created": 1, "privileged": 0},
+            {"platform": "windows", "created": 1, "privileged": 1},
+        ]
+        series = {point["date"]: point for point in body["timeseries"]}
+        recent_day = rows["live_windows_created"][0].date().isoformat()
+        older_day = rows["live_mysql_created"][0].date().isoformat()
+        assert series[recent_day] == {
+            "date": recent_day,
+            "normal": 0,
+            "privileged": 1,
+        }
+        assert series[older_day] == {
+            "date": older_day,
+            "normal": 1,
+            "privileged": 0,
+        }
+
+    def test_viewer_cannot_set_disposition(self, client, viewer_token):
+        event_id = self._seed_event(
+            name="api-lifecycle-viewer-denied", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={"disposition": "expected_provisioned"},
+            headers=self._headers(viewer_token),
+        )
+        assert r.status_code == 403
+
+    def test_auditor_cannot_set_disposition(self, client, auditor_token):
+        event_id = self._seed_event(
+            name="api-lifecycle-auditor-denied", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={"disposition": "accepted_risk"},
+            headers=self._headers(auditor_token),
+        )
+        assert r.status_code == 403
+
+    def test_admin_sets_disposition_and_creates_audit_log(self, client, admin_token):
+        event_id = self._seed_event(
+            name="api-lifecycle-admin-disposition", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={
+                "disposition": "unauthorized_revoked",
+                "note": "Revoked after investigation",
+                "ticket_reference": "INC-8008",
+            },
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert r.json()["disposition"] == "unauthorized_revoked"
+        assert r.json()["disposition_by"] == "admin@test.local"
+        assert r.json()["disposition_at"] is not None
+        with TestSessionLocal() as db:
+            event = db.get(AccountLifecycleEvent, event_id)
+            assert event.disposition_note == "Revoked after investigation"
+            assert event.ticket_reference == "INC-8008"
+            audit = db.query(AuditLog).filter(
+                AuditLog.action == "lifecycle.disposition",
+                AuditLog.subject_id == str(event_id),
+            ).one()
+            assert audit.actor_email == "admin@test.local"
+            assert audit.context == {"disposition": "unauthorized_revoked"}
+
+    def test_security_analyst_can_set_disposition(self, client, analyst_token):
+        event_id = self._seed_event(
+            name="api-lifecycle-analyst-disposition", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={"disposition": "expected_provisioned"},
+            headers=self._headers(analyst_token),
+        )
+        assert r.status_code == 200
+        assert r.json()["disposition_by"] == "analyst@test.local"
+
+    def test_disposition_on_missing_event_is_404(self, client, admin_token):
+        r = client.post(
+            "/api/v1/lifecycle/events/00000000-0000-0000-0000-000000000000/disposition",
+            json={"disposition": "expected_provisioned"},
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 404
+
+    @pytest.mark.parametrize(
+        "disposition",
+        ["pending", "not_applicable", "not_reviewed_backfill", "auto_suppressed"],
+    )
+    def test_disposition_rejects_machine_written_values(
+        self, client, admin_token, disposition
+    ):
+        event_id = self._seed_event(
+            name=f"api-lifecycle-reject-{disposition}", detected_at=datetime.now(UTC)
+        )
+        r = client.post(
+            f"/api/v1/lifecycle/events/{event_id}/disposition",
+            json={"disposition": disposition},
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 422
+
+    def test_bulk_disposition_requires_writer_role(
+        self, client, viewer_token, auditor_token
+    ):
+        event_id = self._seed_event(
+            name="api-lifecycle-bulk-denied", detected_at=datetime.now(UTC)
+        )
+        body = {"event_ids": [str(event_id)], "disposition": "accepted_risk"}
+        for token in (viewer_token, auditor_token):
+            r = client.post(
+                "/api/v1/lifecycle/events/disposition-bulk",
+                json=body,
+                headers=self._headers(token),
+            )
+            assert r.status_code == 403
+
+    def test_bulk_disposition_updates_found_ids_and_audits_partial_request(
+        self, client, admin_token
+    ):
+        found_id = self._seed_event(
+            name="api-lifecycle-bulk-found", detected_at=datetime.now(UTC)
+        )
+        missing_id = uuid.uuid4()
+        r = client.post(
+            "/api/v1/lifecycle/events/disposition-bulk",
+            json={
+                "event_ids": [str(found_id), str(missing_id)],
+                "disposition": "false_positive_rename",
+                "note": "Known source rename",
+            },
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert r.json() == {"updated": 1}
+        with TestSessionLocal() as db:
+            event = db.get(AccountLifecycleEvent, found_id)
+            assert event.disposition == EventDisposition.false_positive_rename
+            audit = db.query(AuditLog).filter(
+                AuditLog.action == "lifecycle.disposition_bulk"
+            ).one()
+            assert audit.context == {
+                "count": 1,
+                "disposition": "false_positive_rename",
+            }
+
+    def test_bulk_disposition_with_only_missing_ids_reports_zero(
+        self, client, admin_token
+    ):
+        r = client.post(
+            "/api/v1/lifecycle/events/disposition-bulk",
+            json={
+                "event_ids": [str(uuid.uuid4())],
+                "disposition": "accepted_risk",
+            },
+            headers=self._headers(admin_token),
+        )
+        assert r.status_code == 200
+        assert r.json() == {"updated": 0}

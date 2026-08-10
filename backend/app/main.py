@@ -25,6 +25,7 @@ from app.api.v1 import (
     exceptions_api,
     exports,
     findings,
+    lifecycle,
     password_policy,
     rules,
     scans,
@@ -155,6 +156,7 @@ app.include_router(scan_profiles.router, prefix=PREFIX)
 app.include_router(schedules.router, prefix=PREFIX)
 app.include_router(accounts.router, prefix=PREFIX)
 app.include_router(findings.router, prefix=PREFIX)
+app.include_router(lifecycle.router, prefix=PREFIX)
 app.include_router(rules.router, prefix=PREFIX)
 app.include_router(exceptions_api.router, prefix=PREFIX)
 app.include_router(exports.router, prefix=PREFIX)
