@@ -11,6 +11,7 @@ from typing import Any
 
 import structlog
 from sqlalchemy import select
+from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.orm import Session
 
 from app.collectors import get_collector
@@ -79,6 +80,16 @@ def _target_claim_statement(job_target_id: uuid.UUID):
         .where(DiscoveryJobTarget.id == job_target_id)
         .with_for_update()
     )
+
+
+def _rollback_savepoint(savepoint) -> None:
+    """Close failed nested work without releasing the outer target claim."""
+    if savepoint is None:
+        return
+    try:
+        savepoint.rollback()
+    except ResourceClosedError:
+        pass
 
 
 def _resolve_credential(db: Session, asset: Asset):
@@ -270,7 +281,7 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
         savepoint = db.begin_nested()
         asset = db.query(Asset).filter(Asset.id == target_row.asset_id).first()
         if not asset:
-            savepoint.rollback()
+            _rollback_savepoint(savepoint)
             _fail_target(db, target_row, "asset_missing", "Asset not found in DB")
             return
 
@@ -377,8 +388,7 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
         log.info("scan.target.done", job_target_id=str(job_target_id), accounts=len(accounts))
 
     except Exception as exc:
-        if savepoint is not None and savepoint.is_active:
-            savepoint.rollback()
+        _rollback_savepoint(savepoint)
         log.exception("scan.target.error", job_target_id=str(job_target_id))
         _fail_target(db, target_row, "collector_error", str(exc)[:1024])
 
