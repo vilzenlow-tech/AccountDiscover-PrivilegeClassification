@@ -1,7 +1,7 @@
 """Account lifecycle events, expected-account rules, native id and lifecycle state.
 
 Revision ID: 0014
-Revises: 0013
+Revises: 0013a
 Create Date: 2026-08-08
 """
 
@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "0014"
-down_revision = "0013"
+down_revision = "0013a"
 branch_labels = None
 depends_on = None
 
