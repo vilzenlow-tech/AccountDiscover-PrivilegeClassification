@@ -86,13 +86,19 @@ export default function LifecycleEvents() {
   const mutationEventId = dispositionState.isLoading
     ? dispositionState.originalArgs?.id ?? null
     : null
+  const initialFailedMutationRow = dispositionState.error
+    ? events.currentData?.items.find((row) => row.id === dispositionState.originalArgs?.id)
+    : undefined
   const [activeDispositionId, setActiveDispositionId] = useState<string | null>(mutationEventId)
+  const [failedDispositionIdentity, setFailedDispositionIdentity] = useState<string | null>(
+    initialFailedMutationRow ? verdictIdentity(initialFailedMutationRow) : null,
+  )
   const dispositionController = useMemo(
-    () => createDispositionController(setActiveDispositionId),
-    [],
+    () => createDispositionController(setActiveDispositionId, setFailedDispositionIdentity),
+    [setActiveDispositionId, setFailedDispositionIdentity],
   )
   const savingEventId = activeDispositionId ?? mutationEventId
-  const dispositionBusy = savingEventId !== null || dispositionState.isLoading
+  const dispositionBusy = savingEventId !== null || dispositionState.isLoading || events.isFetching
   const pageHandlers = createLifecyclePageHandlers(dispatch, {
     metrics: metrics.refetch,
     events: events.refetch,
@@ -116,10 +122,13 @@ export default function LifecycleEvents() {
       />
     )
   }
+  if (events.isFetching && !events.currentData) {
+    return <LoadingPanel label="Loading lifecycle events for current filters" />
+  }
 
   const m = metrics.data
-  const rows = events.data?.items ?? []
-  const total = events.data?.total ?? 0
+  const rows = events.currentData?.items ?? []
+  const total = events.currentData?.total ?? 0
   const columns: Column<LifecycleEvent>[] = [
     {
       key: 'detected_at',
@@ -194,7 +203,7 @@ export default function LifecycleEvents() {
                 onChange={(value) => {
                   void dispositionController.submit(
                     setEventDisposition,
-                    row.id,
+                    { id: row.id, identity: verdictIdentity(row) },
                     value as HumanEventDisposition,
                   )
                 }}
@@ -298,7 +307,7 @@ export default function LifecycleEvents() {
           <div className="px-4 pt-3">
             <ErrorState
               title="Could not set verdict"
-              detail={apiErrorMessage(dispositionState.error)}
+              detail={`${failedDispositionIdentity ? `Verdict for ${failedDispositionIdentity} failed. ` : ''}${apiErrorMessage(dispositionState.error)}`}
             />
           </div>
         ) : null}

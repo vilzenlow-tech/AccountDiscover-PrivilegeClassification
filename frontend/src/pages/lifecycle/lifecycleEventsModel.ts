@@ -92,8 +92,14 @@ type DispositionTrigger = (request: {
   body: { disposition: HumanEventDisposition }
 }) => { unwrap: () => Promise<unknown> }
 
+export type DispositionTarget = {
+  id: string
+  identity: string
+}
+
 export function createDispositionController(
   onActiveEventChange: (id: string | null) => void,
+  onFailureIdentityChange: (identity: string | null) => void,
 ) {
   let activeEventId: string | null = null
 
@@ -101,16 +107,17 @@ export function createDispositionController(
     getActiveEventId: () => activeEventId,
     async submit(
       trigger: DispositionTrigger,
-      eventId: string,
+      target: DispositionTarget,
       disposition: HumanEventDisposition,
     ): Promise<void> {
       if (activeEventId !== null) return
-      activeEventId = eventId
-      onActiveEventChange(eventId)
+      activeEventId = target.id
+      onActiveEventChange(target.id)
+      onFailureIdentityChange(null)
       try {
-        await trigger({ id: eventId, body: { disposition } }).unwrap()
+        await trigger({ id: target.id, body: { disposition } }).unwrap()
       } catch {
-        // The page renders RTK Query's mutation error state.
+        onFailureIdentityChange(target.identity)
       } finally {
         activeEventId = null
         onActiveEventChange(null)

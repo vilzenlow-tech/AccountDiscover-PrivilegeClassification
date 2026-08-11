@@ -130,9 +130,12 @@ function buttonTag(markup: string, label: string): string {
 
 function ready(events = [event({})], total = events.length, offset = 0) {
   mocks.metrics = { data: metrics, isLoading: false, refetch: vi.fn() }
+  const page = { items: events, total, limit: 100, offset }
   mocks.events = {
-    data: { items: events, total, limit: 100, offset },
+    data: page,
+    currentData: page,
     isLoading: false,
+    isFetching: false,
     refetch: vi.fn(),
   }
 }
@@ -218,15 +221,27 @@ describe('lifecycle page model', () => {
 
   it('serializes concurrent verdicts and clears the active row after success', async () => {
     const active: Array<string | null> = []
-    const controller = createDispositionController((id) => active.push(id))
+    const failures: Array<string | null> = []
+    const controller = createDispositionController(
+      (id) => active.push(id),
+      (identity) => failures.push(identity),
+    )
     let resolve!: () => void
     const pending = new Promise<void>((done) => { resolve = done })
     const trigger = vi.fn()
       .mockReturnValueOnce({ unwrap: () => pending })
       .mockReturnValue({ unwrap: () => Promise.resolve() })
 
-    const first = controller.submit(trigger, 'event-1', 'accepted_risk')
-    const blocked = controller.submit(trigger, 'event-2', 'unauthorized_revoked')
+    const first = controller.submit(
+      trigger,
+      { id: 'event-1', identity: 'admin on db-prod-1' },
+      'accepted_risk',
+    )
+    const blocked = controller.submit(
+      trigger,
+      { id: 'event-2', identity: 'admin on db-prod-2' },
+      'unauthorized_revoked',
+    )
     await blocked
 
     expect(trigger).toHaveBeenCalledOnce()
@@ -236,21 +251,38 @@ describe('lifecycle page model', () => {
     await first
     expect(controller.getActiveEventId()).toBeNull()
     expect(active).toEqual(['event-1', null])
+    expect(failures).toEqual([null])
   })
 
-  it('catches a rejected verdict and clears the active row in finally', async () => {
+  it('retains failed identity, then clears it on the next successful attempt', async () => {
     const active: Array<string | null> = []
-    const controller = createDispositionController((id) => active.push(id))
-    const trigger = vi.fn().mockReturnValue({
-      unwrap: () => Promise.reject(new Error('network failure')),
-    })
+    const failures: Array<string | null> = []
+    const controller = createDispositionController(
+      (id) => active.push(id),
+      (identity) => failures.push(identity),
+    )
+    const trigger = vi.fn()
+      .mockReturnValueOnce({ unwrap: () => Promise.reject(new Error('network failure')) })
+      .mockReturnValueOnce({ unwrap: () => Promise.resolve() })
 
-    await expect(controller.submit(trigger, 'event-7', 'accepted_risk')).resolves.toBeUndefined()
+    await expect(controller.submit(
+      trigger,
+      { id: 'event-7', identity: 'new_admin on db-prod-1 (192.0.2.10)' },
+      'accepted_risk',
+    )).resolves.toBeUndefined()
     expect(trigger).toHaveBeenCalledWith({
       id: 'event-7', body: { disposition: 'accepted_risk' },
     })
     expect(controller.getActiveEventId()).toBeNull()
     expect(active).toEqual(['event-7', null])
+    expect(failures).toEqual([null, 'new_admin on db-prod-1 (192.0.2.10)'])
+
+    await controller.submit(
+      trigger,
+      { id: 'event-8', identity: 'new_admin on db-prod-2 (192.0.2.11)' },
+      'expected_provisioned',
+    )
+    expect(failures).toEqual([null, 'new_admin on db-prod-1 (192.0.2.10)', null])
   })
 })
 
@@ -285,6 +317,24 @@ describe('LifecycleEvents', () => {
   it('treats a successful metrics response without data as unavailable', () => {
     mocks.metrics = { isLoading: false, refetch: vi.fn() }
     expect(renderPage()).toContain('Lifecycle metrics unavailable')
+  })
+
+  it('never renders stale rows while current query arguments are fetching', () => {
+    const stalePage = {
+      items: [event({ account_name: 'stale_account' })], total: 1, limit: 100, offset: 0,
+    }
+    mocks.events = {
+      data: stalePage,
+      currentData: undefined,
+      isLoading: false,
+      isFetching: true,
+      refetch: vi.fn(),
+    }
+
+    const markup = renderPage()
+    expect(markup).toContain('Loading lifecycle events for current filters')
+    expect(markup).not.toContain('stale_account')
+    expect(markup).not.toContain('Choose a verdict')
   })
 
   it('composes qualified counts and immutable account/asset identity', () => {
@@ -352,6 +402,16 @@ describe('LifecycleEvents', () => {
     expect(markup).not.toContain('Saving verdict for other_account')
   })
 
+  it('disables every verdict control while the current page refreshes', () => {
+    ready([
+      event({ id: 'event-pending', account_name: 'first_account' }),
+      event({ id: 'event-other', account_name: 'second_account' }),
+    ])
+    mocks.events = { ...mocks.events, isFetching: true }
+
+    expect(renderPage().match(/<fieldset disabled=""/g)).toHaveLength(2)
+  })
+
   it('enables only the valid initial next-page direction', () => {
     ready([event({})], 220)
     const markup = renderPage()
@@ -361,7 +421,13 @@ describe('LifecycleEvents', () => {
   })
 
   it('exposes a disposition mutation failure near the events table', () => {
-    mocks.mutationState = { error: { status: 409, data: { detail: 'Already reviewed' } } }
-    expect(renderPage()).toContain('Already reviewed')
+    mocks.mutationState = {
+      error: { status: 409, data: { detail: 'Already reviewed' } },
+      originalArgs: { id: 'event-pending' },
+    }
+    const markup = renderPage()
+
+    expect(markup).toContain('Verdict for new_admin on db-prod-1 (192.0.2.10) failed')
+    expect(markup).toContain('Already reviewed')
   })
 })
