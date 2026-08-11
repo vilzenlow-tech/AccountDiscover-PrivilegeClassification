@@ -4,6 +4,7 @@ import {
   useCreateReportScheduleMutation,
   useDeleteReportScheduleMutation,
   useDownloadReportRunMutation,
+  useGetReportNotificationsQuery,
   useGetReportRunsQuery,
   useGetReportSchedulesQuery,
   useRunReportScheduleMutation,
@@ -21,11 +22,13 @@ import {
   apiErrorMessage,
 } from '../../components/ui'
 import ReportRunHistory from './ReportRunHistory'
+import ReportNotificationsPanel from './ReportNotificationsPanel'
 import ReportScheduleForm from './ReportScheduleForm'
 import ReportSchedulesTable from './ReportSchedulesTable'
 import {
   INITIAL_REPORT_SCHEDULE_FORM,
   REPORT_RUN_PAGE_LIMIT,
+  REPORT_NOTIFICATION_PAGE_LIMIT,
   REPORT_SCHEDULE_PAGE_LIMIT,
   buildReportScheduleCreate,
   clearReportScheduleFormError,
@@ -47,6 +50,15 @@ export default function ReportSchedules() {
   const schedulesQuery = useGetReportSchedulesQuery(
     { limit: REPORT_SCHEDULE_PAGE_LIMIT, offset: 0 },
     { skip: !canView, refetchOnMountOrArgChange: true },
+  )
+  const notificationsQuery = useGetReportNotificationsQuery(
+    { limit: REPORT_NOTIFICATION_PAGE_LIMIT, offset: 0 },
+    {
+      skip: !canView,
+      pollingInterval: 30_000,
+      skipPollingIfUnfocused: true,
+      refetchOnMountOrArgChange: true,
+    },
   )
   const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null)
   const [runOffset, setRunOffset] = useState(0)
@@ -255,13 +267,16 @@ export default function ReportSchedules() {
     )
   }
 
-  const download = (run: ReportRun) => {
+  const downloadArtifact = (id: string, filename: string) => {
     clearMutationFeedback()
-    const filename = run.artifact_filename ?? `report-${run.id}`
     void controller.execute(
-      { kind: 'download', id: run.id, name: filename },
-      () => downloadRun(run.id).unwrap(),
+      { kind: 'download', id, name: filename },
+      () => downloadRun(id).unwrap(),
     )
+  }
+
+  const download = (run: ReportRun) => {
+    downloadArtifact(run.id, run.artifact_filename ?? `report-${run.id}`)
   }
 
   const refreshSchedules = () => {
@@ -335,6 +350,17 @@ export default function ReportSchedules() {
           onConfirmDelete={confirmDelete}
         />
       </DataPanel>
+      <ReportNotificationsPanel
+        notifications={notificationsQuery.currentData?.items ?? null}
+        loading={notificationsQuery.isLoading || (
+          notificationsQuery.isFetching && !notificationsQuery.currentData
+        )}
+        refreshing={Boolean(notificationsQuery.isFetching && notificationsQuery.currentData)}
+        errorDetail={notificationsQuery.error ? apiErrorMessage(notificationsQuery.error) : null}
+        busy={busy}
+        onRetry={notificationsQuery.refetch}
+        onDownload={downloadArtifact}
+      />
       <ReportRunHistory
         schedule={selectedSchedule}
         runs={currentRuns}

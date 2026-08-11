@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   roles: ['admin'] as string[],
   schedules: {} as Record<string, unknown>,
   runs: {} as Record<string, unknown>,
+  notifications: {} as Record<string, unknown>,
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../api/reportApi', () => ({
   useGetReportSchedulesQuery: () => mocks.schedules,
+  useGetReportNotificationsQuery: () => mocks.notifications,
   useGetReportRunsQuery: () => mocks.runs,
   useCreateReportScheduleMutation: () => [mocks.create, mocks.createState],
   useUpdateReportScheduleMutation: () => [mocks.update, mocks.updateState],
@@ -83,6 +85,21 @@ function ready(items: ReportSchedule[] = [SCHEDULE]) {
   mocks.runs = {
     data: { items: [], total: 0, limit: 25, offset: 0 },
     currentData: { items: [], total: 0, limit: 25, offset: 0 },
+    isLoading: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }
+  const notificationPage = {
+    items: [{
+      id: 'notification-1', title: 'Report ready: Daily privileged creations',
+      body: '7 rows.', created_at: '2026-08-10T23:01:00Z',
+      report_run_id: 'run-from-notification', filename: 'notification.csv',
+    }],
+    total: 1, limit: 10, offset: 0,
+  }
+  mocks.notifications = {
+    data: notificationPage,
+    currentData: notificationPage,
     isLoading: false,
     isFetching: false,
     refetch: vi.fn(),
@@ -176,6 +193,16 @@ afterEach(async () => {
 })
 
 describe('ReportSchedules mutations', () => {
+  it('downloads a notification artifact through the authenticated mutation', async () => {
+    await mount()
+
+    await click(button('Download notification.csv'))
+
+    expect(mocks.download).toHaveBeenCalledWith('run-from-notification')
+    expect(container.querySelector('[role="status"]')?.textContent)
+      .toContain('Downloaded notification.csv.')
+  })
+
   it('keeps key-by-key correction focus while deleting only resolved validation errors', async () => {
     await mount()
     await typeInput('report-schedule-name', 'D')

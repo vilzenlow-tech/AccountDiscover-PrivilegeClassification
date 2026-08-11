@@ -6,6 +6,7 @@ import gzip
 import io
 import uuid
 import zlib
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -15,9 +16,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models.notification import Notification
 from app.models.report_schedule import ReportRun, ReportSchedule
 from app.schemas.common import Page
 from app.schemas.reports import (
+    ReportNotificationOut,
     ReportRunOut,
     ReportScheduleCreate,
     ReportScheduleOut,
@@ -84,6 +87,52 @@ def _audit(
         subject_type=subject_type,
         subject_id=str(subject_id),
         context=context,
+    )
+
+
+def _report_notification_out(notification: Notification) -> ReportNotificationOut:
+    context = notification.context if type(notification.context) is dict else {}
+    report_run_id = None
+    raw_run_id = context.get("report_run_id")
+    if type(raw_run_id) is str:
+        with suppress(ValueError):
+            report_run_id = uuid.UUID(raw_run_id)
+    raw_filename = context.get("filename")
+    filename = (
+        _filename(raw_filename)
+        if type(raw_filename) is str and raw_filename.strip()
+        else None
+    )
+    return ReportNotificationOut(
+        id=notification.id,
+        title=notification.title,
+        body=notification.body,
+        created_at=notification.created_at,
+        report_run_id=report_run_id,
+        filename=filename,
+    )
+
+
+@router.get("/report-notifications", response_model=Page[ReportNotificationOut])
+def list_report_notifications(
+    db: Database,
+    _: ReportReader,
+    limit: int = Query(default=10, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
+):
+    query = db.query(Notification).filter(Notification.kind == "report.ready")
+    total = query.count()
+    notifications = (
+        query.order_by(Notification.created_at.desc(), Notification.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return Page(
+        items=[_report_notification_out(item) for item in notifications],
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 

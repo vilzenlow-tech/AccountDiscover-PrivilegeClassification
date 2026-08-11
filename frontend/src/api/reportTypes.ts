@@ -81,7 +81,17 @@ export type ReportRun = {
   delivery_error: string | null
 }
 
+export type ReportNotification = {
+  id: string
+  title: string
+  body: string | null
+  created_at: string
+  report_run_id: string | null
+  filename: string | null
+}
+
 export type ReportScheduleListParams = { limit: number; offset: number }
+export type ReportNotificationListParams = { limit: number; offset: number }
 export type ReportRunListParams = {
   scheduleId: string
   limit: number

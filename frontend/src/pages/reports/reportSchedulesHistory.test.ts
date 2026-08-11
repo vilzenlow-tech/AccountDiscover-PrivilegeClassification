@@ -19,6 +19,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../api/reportApi', () => ({
   useGetReportSchedulesQuery: () => mocks.schedules,
+  useGetReportNotificationsQuery: () => ({
+    data: { items: [], total: 0, limit: 10, offset: 0 },
+    currentData: { items: [], total: 0, limit: 10, offset: 0 },
+    isLoading: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
   useGetReportRunsQuery: (args: unknown) => {
     mocks.runArgs.push(args)
     return mocks.runQuery(args)

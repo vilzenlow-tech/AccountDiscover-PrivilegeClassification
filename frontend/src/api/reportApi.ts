@@ -2,6 +2,8 @@ import { api } from './apiSlice'
 import type {
   Page,
   ReportDownloadResult,
+  ReportNotification,
+  ReportNotificationListParams,
   ReportRun,
   ReportRunListParams,
   ReportSchedule,
@@ -11,7 +13,7 @@ import type {
 } from './reportTypes'
 
 const schedulesApi = api.enhanceEndpoints({
-  addTagTypes: ['ReportSchedules', 'ReportRuns'],
+  addTagTypes: ['ReportSchedules', 'ReportRuns', 'ReportNotifications'],
 })
 
 export const reportApi = schedulesApi.injectEndpoints({
@@ -66,6 +68,13 @@ export const reportApi = schedulesApi.injectEndpoints({
       providesTags: (_result, _error, { scheduleId }) => [
         { type: 'ReportRuns', id: scheduleId },
       ],
+    }),
+    getReportNotifications: build.query<
+      Page<ReportNotification>,
+      ReportNotificationListParams
+    >({
+      query: (params) => ({ url: '/report-notifications', params }),
+      providesTags: [{ type: 'ReportNotifications', id: 'LIST' }],
     }),
     downloadReportRun: build.mutation<ReportDownloadResult, string>({
       query: (id) => ({
@@ -131,5 +140,6 @@ export const {
   useDeleteReportScheduleMutation,
   useRunReportScheduleMutation,
   useGetReportRunsQuery,
+  useGetReportNotificationsQuery,
   useDownloadReportRunMutation,
 } = reportApi

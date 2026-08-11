@@ -6,6 +6,7 @@ import type {
 
 export const REPORT_SCHEDULE_PAGE_LIMIT = 100
 export const REPORT_RUN_PAGE_LIMIT = 25
+export const REPORT_NOTIFICATION_PAGE_LIMIT = 10
 
 export const REPORT_CADENCES = [
   { value: '0 7 * * *', label: 'Daily at 07:00 GMT+8' },

@@ -213,3 +213,14 @@ class ReportRunOut(BaseModel):
         "delivery_started_at",
         mode="before",
     )(_as_utc)
+
+
+class ReportNotificationOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    body: str | None = None
+    created_at: datetime
+    report_run_id: uuid.UUID | None = None
+    filename: str | None = None
+
+    _utc_created_at = field_validator("created_at", mode="before")(_as_utc)

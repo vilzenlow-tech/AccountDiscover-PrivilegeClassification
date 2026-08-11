@@ -8,8 +8,10 @@ const mocks = vi.hoisted(() => ({
   roles: ['admin'] as string[],
   schedules: {} as Record<string, unknown>,
   runs: {} as Record<string, unknown>,
+  notifications: {} as Record<string, unknown>,
   scheduleQueryOptions: undefined as unknown,
   runQueryOptions: undefined as unknown,
+  notificationQueryOptions: undefined as unknown,
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
@@ -25,6 +27,10 @@ vi.mock('../../api/reportApi', () => ({
   useGetReportRunsQuery: (_args: unknown, options: unknown) => {
     mocks.runQueryOptions = options
     return mocks.runs
+  },
+  useGetReportNotificationsQuery: (_args: unknown, options: unknown) => {
+    mocks.notificationQueryOptions = options
+    return mocks.notifications
   },
   useCreateReportScheduleMutation: () => [mocks.create, {}],
   useUpdateReportScheduleMutation: () => [mocks.update, {}],
@@ -97,6 +103,26 @@ function ready(items: ReportSchedule[] = [SCHEDULE]) {
     isFetching: false,
     refetch: vi.fn(),
   }
+  const notificationPage = {
+    items: [{
+      id: 'notification-1',
+      title: 'Report ready: Daily privileged creations',
+      body: '7 rows. Coverage 100% (0 assets stale).',
+      created_at: '2026-08-10T23:01:00Z',
+      report_run_id: 'run-1',
+      filename: 'daily.csv',
+    }],
+    total: 1,
+    limit: 10,
+    offset: 0,
+  }
+  mocks.notifications = {
+    data: notificationPage,
+    currentData: notificationPage,
+    isLoading: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }
 }
 
 function renderPage(): string {
@@ -107,11 +133,12 @@ beforeEach(() => {
   mocks.roles = ['admin']
   mocks.scheduleQueryOptions = undefined
   mocks.runQueryOptions = undefined
+  mocks.notificationQueryOptions = undefined
   ready()
 })
 
 describe('ReportSchedules render states', () => {
-  it('fails closed for viewers and skips both queries', () => {
+  it('fails closed for viewers and skips all report queries', () => {
     mocks.roles = ['viewer']
 
     const markup = renderPage()
@@ -123,6 +150,22 @@ describe('ReportSchedules render states', () => {
       refetchOnMountOrArgChange: true,
     })
     expect(mocks.runQueryOptions).toMatchObject({ skip: true })
+    expect(mocks.notificationQueryOptions).toMatchObject({ skip: true })
+  })
+
+  it('polls and renders recent report notifications with GMT+8 timestamps', () => {
+    const markup = renderPage()
+
+    expect(mocks.notificationQueryOptions).toEqual({
+      skip: false,
+      pollingInterval: 30_000,
+      skipPollingIfUnfocused: true,
+      refetchOnMountOrArgChange: true,
+    })
+    expect(markup).toContain('Recent report notifications')
+    expect(markup).toContain('Report ready: Daily privileged creations')
+    expect(markup).toContain('2026-08-11 07:01 GMT+8')
+    expect(markup).toContain('Download daily.csv')
   })
 
   it('renders loading, error, and empty states without stale actions', () => {

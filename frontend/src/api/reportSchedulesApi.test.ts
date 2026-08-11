@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   Page,
+  ReportNotification,
   ReportRun,
   ReportSchedule,
   ReportScheduleCreate,
@@ -43,6 +44,15 @@ const RUN: ReportRun = {
   delivery_status: 'sent',
   delivery_started_at: '2026-08-11T01:02:00Z',
   delivery_error: null,
+}
+
+const NOTIFICATION: ReportNotification = {
+  id: 'notification-1',
+  title: 'Report ready: Daily privileged creations',
+  body: '12 rows. Coverage 98.4% (2 assets stale).',
+  created_at: '2026-08-11T01:02:00Z',
+  report_run_id: 'run-1',
+  filename: 'daily.csv',
 }
 
 const CREATE: ReportScheduleCreate = {
@@ -102,6 +112,9 @@ function responseFor(request: Request): Response {
     })
   }
   if (request.method === 'DELETE') return new Response(null, { status: 204 })
+  if (pathname.endsWith('/report-notifications')) {
+    return jsonResponse(page([NOTIFICATION], 10, 0))
+  }
   if (pathname.endsWith('/report-schedules/schedule-1/runs')) {
     return jsonResponse(page([RUN], 25, 0))
   }
@@ -158,6 +171,24 @@ afterEach(() => {
 })
 
 describe('scheduled-report API contract', () => {
+  it('requests report notifications with bearer auth and bounded pagination', async () => {
+    await store.dispatch(apiModule.reportApi.endpoints.getReportNotifications.initiate({
+      limit: 10,
+      offset: 0,
+    })).unwrap()
+
+    const request = matchingRequests('GET', '/report-notifications')[0]
+    expect(request.headers.get('Authorization')).toBe('Bearer report-token')
+    expect(Object.fromEntries(new URL(request.url).searchParams)).toEqual({
+      limit: '10',
+      offset: '0',
+    })
+    expect(apiModule.reportApi.util.selectInvalidatedBy(store.getState(), [{
+      type: 'ReportNotifications',
+      id: 'LIST',
+    }]).map(({ endpointName }) => endpointName)).toEqual(['getReportNotifications'])
+  })
+
   it('serializes list, create, update, delete, run, and history requests exactly', async () => {
     await store.dispatch(apiModule.reportApi.endpoints.getReportSchedules.initiate({
       limit: 100,
@@ -309,6 +340,7 @@ describe('scheduled-report API contract', () => {
       'useDeleteReportScheduleMutation',
       'useRunReportScheduleMutation',
       'useGetReportRunsQuery',
+      'useGetReportNotificationsQuery',
       'useDownloadReportRunMutation',
     ]) {
       expect(exports[hookName], hookName).toBeTypeOf('function')

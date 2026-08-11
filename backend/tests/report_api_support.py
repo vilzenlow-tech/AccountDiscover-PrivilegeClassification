@@ -14,6 +14,7 @@ import app.models  # noqa: F401
 from app.db import Base, get_db
 from app.main import app
 from app.models.audit import AuditLog
+from app.models.notification import Notification
 from app.models.report_schedule import ReportRun, ReportSchedule
 from app.models.user import Role, User
 from app.security import hash_password
@@ -69,6 +70,7 @@ def report_api_database(tmp_path_factory):
 def clean_report_rows(report_api_database):
     yield
     with report_api_database() as db:
+        db.query(Notification).delete()
         db.query(ReportRun).delete()
         db.query(ReportSchedule).delete()
         db.query(AuditLog).filter(AuditLog.action.like("report_%")).delete(
