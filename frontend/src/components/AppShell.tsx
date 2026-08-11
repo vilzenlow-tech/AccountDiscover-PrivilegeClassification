@@ -22,6 +22,8 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Governance',
     items: [
       { to: '/password-policy', label: 'Password Policy' },
+      { to: '/lifecycle', label: 'Account Lifecycle' },
+      { to: '/expected-accounts', label: 'Expected Accounts', permission: 'expected_accounts:view' },
       { to: '/connectors', label: 'Connectors / Agents' },
       { to: '/tags', label: 'Tags / Applications' },
     ],

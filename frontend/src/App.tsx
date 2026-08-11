@@ -19,6 +19,8 @@ import Reports from './pages/reports/Reports'
 import AuditLogs from './pages/audit/AuditLogs'
 import Settings from './pages/settings/Settings'
 import UserManagement from './pages/users/UserManagement'
+import LifecycleEvents from './pages/lifecycle/LifecycleEvents'
+import ExpectedAccounts from './pages/lifecycle/ExpectedAccounts'
 import { ChangePasswordPage, LoginPage } from './pages/Auth'
 import { fetchMe, logout, selectAuth } from './store/authSlice'
 import { useAppDispatch, useAppSelector } from './store/hooks'
@@ -54,7 +56,7 @@ function ProtectedConsole() {
   )
 }
 
-function ConsoleRoutes() {
+export function ConsoleRoutes() {
   return (
     <Routes>
       <Route index element={<Dashboard />} />
@@ -65,6 +67,8 @@ function ConsoleRoutes() {
       <Route path="scans/:id" element={<ScanDetail />} />
       <Route path="accounts" element={<AccountsList />} />
       <Route path="accounts/:id" element={<AccountDetail />} />
+      <Route path="lifecycle" element={<LifecycleEvents />} />
+      <Route path="expected-accounts" element={<ExpectedAccounts />} />
       <Route path="findings" element={<FindingsList />} />
       <Route path="password-policy" element={<PasswordPolicy />} />
       <Route path="connectors" element={<ConnectorsAgents />} />

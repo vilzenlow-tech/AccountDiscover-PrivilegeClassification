@@ -1,5 +1,11 @@
 import { useNavigate } from 'react-router-dom'
-import { useGetConnectorAgentsQuery, useGetConnectorsQuery, useGetDashboardMetricsQuery, useGetScansQuery } from '../api/apiSlice'
+import {
+  useGetConnectorAgentsQuery,
+  useGetConnectorsQuery,
+  useGetDashboardMetricsQuery,
+  useGetLifecycleMetricsQuery,
+  useGetScansQuery,
+} from '../api/apiSlice'
 import type { Connector, ConnectorAgent, ScanJob } from '../api/types'
 import {
   Badge, DataPanel, DataTable, ErrorState, LoadingPanel, MetricTile, PageFrame, StatusBadge,
@@ -35,6 +41,7 @@ function classMeta(classification: string) {
 export default function Dashboard() {
   const navigate = useNavigate()
   const { data, isLoading, isError, error, refetch } = useGetDashboardMetricsQuery()
+  const lifecycle = useGetLifecycleMetricsQuery({ window_days: 30 })
   const scansQ = useGetScansQuery({ limit: 8 })
   const connectorsQ = useGetConnectorsQuery()
   const agentsQ = useGetConnectorAgentsQuery()
@@ -72,6 +79,25 @@ export default function Dashboard() {
     { key: 'heartbeat', header: 'Last heartbeat', render: (row) => 'last_heartbeat_at' in row ? <span className="text-xs text-slate-500">{fmt(row.last_heartbeat_at)}</span> : <span className="text-xs text-slate-400">direct connector</span> },
   ]
   const connectorRows: Array<Connector | ConnectorAgent> = [...agents, ...connectors].slice(0, 8)
+  const lifecycleCoverage = lifecycle.data?.coverage
+  const lifecycleReady = Boolean(lifecycle.data && lifecycleCoverage)
+  const lifecycleFailure = lifecycle.error
+    ? `Lifecycle metrics unavailable · ${apiErrorMessage(lifecycle.error)}`
+    : 'Lifecycle metrics unavailable · current freshness was not returned.'
+  const lifecycleUnavailableDetail = lifecycle.isLoading
+    ? 'Lifecycle metrics and current freshness are loading.'
+    : lifecycleFailure
+  const freshnessDetail = lifecycleCoverage
+    ? `Current freshness ${lifecycleCoverage.coverage_pct}% · ${lifecycleCoverage.assets_stale} assets stale`
+    : lifecycleUnavailableDetail
+  const lifecycleUnavailableTone = lifecycle.error || lifecycle.isError ? 'red' : 'amber'
+  const pendingTone = !lifecycleReady
+    ? lifecycleUnavailableTone
+    : lifecycle.data!.totals.pending_privileged > 0
+      ? 'red'
+      : lifecycleCoverage!.assets_stale > 0
+        ? 'amber'
+        : 'green'
 
   return (
     <PageFrame eyebrow="Operations command center" title="Identity Control Overview" subtitle="Real-time account, privilege, and discovery posture across all onboarded platforms.">
@@ -84,6 +110,20 @@ export default function Dashboard() {
         <MetricTile label="Newly privileged (7d)" value={data.newly_privileged_last_7d} detail="Privilege escalations this week" tone="purple" />
         <MetricTile label="Needs review" value={data.unknown_review_required} detail="Insufficient evidence" tone="amber" />
         <MetricTile label="Failed / partial scans" value={failedScans} detail="In the last 8 scans" tone={failedScans ? 'red' : 'green'} />
+        <MetricTile
+          label="Pending PID reviews"
+          value={lifecycleReady ? lifecycle.data!.totals.pending_privileged : '—'}
+          detail={freshnessDetail}
+          tone={pendingTone}
+        />
+        <MetricTile
+          label="New accounts (30d)"
+          value={lifecycleReady ? lifecycle.data!.totals.created : '—'}
+          detail={lifecycleReady
+            ? `${lifecycle.data!.totals.created_privileged} privileged · ${lifecycle.data!.totals.created_normal} normal · ${freshnessDetail.toLocaleLowerCase()}`
+            : lifecycleUnavailableDetail}
+          tone={lifecycleReady ? 'blue' : lifecycleUnavailableTone}
+        />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
