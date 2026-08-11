@@ -6,6 +6,7 @@ import csv
 import gzip
 import io
 import unicodedata
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -377,6 +378,22 @@ def _set_xlsx_number_format(cell, value: Any) -> None:
         cell.number_format = "General"
 
 
+def _cleanup_write_only_workbook(workbook) -> None:
+    # OpenPyXL only removes write-only temp XML after its ZIP member is written.
+    # No public workbook API cleans a failed save, so use each writer's lifecycle API.
+    for sheet in workbook.worksheets:
+        rows = getattr(sheet, "_rows", None)
+        if rows is not None:
+            with suppress(Exception):
+                rows.close()
+        writer = getattr(sheet, "_writer", None)
+        if writer is not None:
+            with suppress(Exception):
+                writer.close()
+            with suppress(Exception):
+                writer.cleanup()
+
+
 def _render_xlsx(rows: list[dict]) -> bytes:
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
@@ -414,7 +431,10 @@ def _render_xlsx(rows: list[dict]) -> bytes:
         sheet.append(row_cells)
 
     buffer = _LimitedBytesIO()
-    workbook.save(buffer)
+    try:
+        workbook.save(buffer)
+    finally:
+        _cleanup_write_only_workbook(workbook)
     return buffer.getvalue()
 
 
