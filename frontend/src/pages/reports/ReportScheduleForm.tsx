@@ -11,6 +11,7 @@ export default function ReportScheduleForm({
   form,
   errors,
   busy,
+  creating,
   summaryRef,
   onChange,
   onSubmit,
@@ -18,6 +19,7 @@ export default function ReportScheduleForm({
   form: FormState
   errors: ReportScheduleFormErrors
   busy: boolean
+  creating: boolean
   summaryRef: RefObject<HTMLDivElement | null>
   onChange: <K extends keyof FormState>(field: K, value: FormState[K]) => void
   onSubmit: () => void
@@ -131,7 +133,7 @@ export default function ReportScheduleForm({
         </label>
       </fieldset>
       <ActionButton type="submit" variant="primary" disabled={busy}>
-        {busy ? 'Creating schedule…' : 'Create schedule'}
+        {creating ? 'Creating schedule…' : 'Create schedule'}
       </ActionButton>
     </form>
   )

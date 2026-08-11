@@ -21,6 +21,7 @@ export default function ReportRunHistory({
   total,
   offset,
   loading,
+  refreshing,
   errorDetail,
   busy,
   onRefresh,
@@ -33,6 +34,7 @@ export default function ReportRunHistory({
   total: number
   offset: number
   loading: boolean
+  refreshing: boolean
   errorDetail: string | null
   busy: boolean
   onRefresh: () => void
@@ -50,6 +52,7 @@ export default function ReportRunHistory({
       </DataPanel>
     )
   }
+  const paginationUnavailable = Boolean(errorDetail || loading || refreshing)
   return (
     <DataPanel
       title={`Run history — ${schedule.name}`}
@@ -57,10 +60,15 @@ export default function ReportRunHistory({
     >
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/60 px-4 py-3">
         <span className="text-xs text-slate-600">All timestamps are shown in GMT+8.</span>
-        <ActionButton disabled={busy || loading} onClick={onRefresh}>Refresh run history</ActionButton>
+        <ActionButton disabled={busy || loading || refreshing} onClick={onRefresh}>Refresh run history</ActionButton>
       </div>
-      {errorDetail ? <div className="p-4"><ErrorState detail={errorDetail} onRetry={onRefresh} /></div> : null}
-      {loading ? (
+      {errorDetail ? (
+        <div className="p-4"><ErrorState detail={errorDetail} onRetry={onRefresh} /></div>
+      ) : refreshing ? (
+        <div className="p-6 text-sm text-slate-600" role="status">
+          Refreshing run history for {schedule.name}…
+        </div>
+      ) : loading ? (
         <div className="p-6 text-sm text-slate-600" role="status">
           Loading runs for {schedule.name}…
         </div>
@@ -124,12 +132,19 @@ export default function ReportRunHistory({
         <EmptyState title="No report runs yet." detail="Run the schedule now or wait for its next GMT+8 cadence." />
       ) : null}
       <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3">
-        <ActionButton disabled={busy || loading || offset === 0} onClick={onPrevious}>Previous runs</ActionButton>
+        <ActionButton
+          disabled={busy || paginationUnavailable || offset === 0}
+          onClick={onPrevious}
+        >
+          Previous runs
+        </ActionButton>
         <span className="text-xs text-slate-600">
-          {reportRunsPageLabel(offset, runs?.length ?? 0, total)}
+          {paginationUnavailable
+            ? 'Run pagination unavailable.'
+            : reportRunsPageLabel(offset, runs?.length ?? 0, total)}
         </span>
         <ActionButton
-          disabled={busy || loading || offset + REPORT_RUN_PAGE_LIMIT >= total}
+          disabled={busy || paginationUnavailable || offset + REPORT_RUN_PAGE_LIMIT >= total}
           onClick={onNext}
         >
           Next runs

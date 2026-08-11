@@ -233,6 +233,27 @@ describe('ReportSchedules mutations', () => {
     })
   })
 
+  it('locks cached schedule actions while their refresh is unresolved', async () => {
+    mocks.schedules.isFetching = true
+    await mount()
+
+    expect(container.textContent).toContain('Refreshing schedules…')
+    for (const label of [
+      'Create schedule',
+      `View history for ${SCHEDULE.name}`,
+      `Run ${SCHEDULE.name} now`,
+      `Disable ${SCHEDULE.name}`,
+      `Delete ${SCHEDULE.name}`,
+    ]) {
+      expect(button(label).disabled).toBe(true)
+    }
+
+    await click(button(`Run ${SCHEDULE.name} now`))
+    await click(button(`Delete ${SCHEDULE.name}`))
+    expect(mocks.run).not.toHaveBeenCalled()
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull()
+  })
+
   it('uses an alertdialog, cancels, and restores the named delete trigger', async () => {
     await mount()
     const trigger = button(`Delete ${SCHEDULE.name}`)
@@ -242,6 +263,9 @@ describe('ReportSchedules mutations', () => {
     expect(dialog?.getAttribute('aria-labelledby')).not.toBeNull()
     expect(dialog?.getAttribute('aria-describedby')).not.toBeNull()
     expect(document.activeElement).toBe(button(`Confirm delete ${SCHEDULE.name}`))
+    expect(dialog?.textContent).toContain(
+      'Deleting this schedule stops future runs. The database retains prior run and artifact records, but this page cannot browse them after deletion. Download needed artifacts first.',
+    )
 
     await click(button('Cancel'))
     expect(container.querySelector('[role="alertdialog"]')).toBeNull()

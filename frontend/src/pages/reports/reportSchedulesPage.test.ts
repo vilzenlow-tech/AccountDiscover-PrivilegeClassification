@@ -158,6 +158,25 @@ describe('ReportSchedules render states', () => {
     expect(markup).not.toContain(`Run ${SCHEDULE.name} now`)
   })
 
+  it('withholds cached schedule data and actions when a refresh fails', () => {
+    const cached = { items: [SCHEDULE], total: 1, limit: 100, offset: 0 }
+    mocks.schedules = {
+      data: cached,
+      currentData: cached,
+      error: { status: 503, data: { detail: 'Schedule refresh failed' } },
+      isLoading: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    }
+
+    const markup = renderPage()
+
+    expect(markup).toContain('Schedule refresh failed')
+    expect(markup).not.toContain(SCHEDULE.name)
+    expect(markup).not.toContain('New schedule')
+    expect(markup).not.toContain(`Run ${SCHEDULE.name} now`)
+  })
+
   it.each([
     ['admin', true, true, true],
     ['security_analyst', true, true, false],

@@ -109,6 +109,7 @@ export default function ReportSchedules() {
   const schedules = schedulesQuery.currentData?.items ?? EMPTY_SCHEDULES
   const selectedSchedule = schedules.find((row) => row.id === selectedScheduleId) ?? null
   const busy = operation !== null
+    || schedulesQuery.isFetching
     || createState.isLoading
     || updateState.isLoading
     || deleteState.isLoading
@@ -266,6 +267,11 @@ export default function ReportSchedules() {
       <InlineAlert tone="blue">
         Cadences and timestamps use GMT+8. Successful artifacts remain downloadable even when optional email delivery fails.
       </InlineAlert>
+      {schedulesQuery.isFetching ? (
+        <div role="status" aria-live="polite" className="text-sm font-medium text-blue-700">
+          Refreshing schedules… Schedule actions are unavailable until current data arrives.
+        </div>
+      ) : null}
       <div
         ref={successRef}
         role="status"
@@ -288,6 +294,7 @@ export default function ReportSchedules() {
             form={form}
             errors={formErrors}
             busy={busy}
+            creating={operation?.kind === 'create' || createState.isLoading}
             summaryRef={validationSummaryRef}
             onChange={changeForm}
             onSubmit={submit}
@@ -320,8 +327,9 @@ export default function ReportSchedules() {
         loading={Boolean(selectedSchedule && (
           runsQuery.isLoading || (runsQuery.isFetching && !runsQuery.currentData)
         ))}
+        refreshing={Boolean(selectedSchedule && runsQuery.isFetching && runsQuery.currentData)}
         errorDetail={runsQuery.error ? apiErrorMessage(runsQuery.error) : null}
-        busy={busy}
+        busy={busy || runsQuery.isFetching}
         onRefresh={() => {
           clearMutationFeedback()
           runsQuery.refetch()

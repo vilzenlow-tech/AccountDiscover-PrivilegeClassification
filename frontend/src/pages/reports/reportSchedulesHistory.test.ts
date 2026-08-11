@@ -168,6 +168,63 @@ describe('ReportSchedules run history', () => {
     })
   })
 
+  it('suppresses cached evidence and actions while selected history refreshes', async () => {
+    mocks.runQuery.mockReturnValue({
+      data: page([RUN]), currentData: page([RUN]), isLoading: false, isFetching: true,
+      refetch: vi.fn(),
+    })
+    await mount()
+    await click(button('View history for Daily evidence'))
+
+    expect(container.textContent).toContain('Refreshing run history for Daily evidence…')
+    expect(container.textContent).not.toContain('100% covered')
+    expect(container.textContent).not.toContain('Download daily.csv')
+    expect(button('Previous runs').disabled).toBe(true)
+    expect(button('Next runs').disabled).toBe(true)
+    expect(mocks.download).not.toHaveBeenCalled()
+  })
+
+  it('withholds cached evidence and actions when selected history refresh fails', async () => {
+    mocks.runQuery.mockReturnValue({
+      data: page([RUN]), currentData: page([RUN]),
+      error: { status: 503, data: { detail: 'Run history refresh failed' } },
+      isLoading: false, isFetching: false, refetch: vi.fn(),
+    })
+    await mount()
+    await click(button('View history for Daily evidence'))
+
+    expect(container.textContent).toContain('Run history refresh failed')
+    expect(container.textContent).not.toContain('100% covered')
+    expect(container.textContent).not.toContain('Download daily.csv')
+    expect(button('Previous runs').disabled).toBe(true)
+    expect(button('Next runs').disabled).toBe(true)
+  })
+
+  it('preserves pagination focus while the requested page is loading', async () => {
+    mocks.runQuery.mockImplementation((args: { offset: number }) => {
+      if (args.offset === 25) {
+        return {
+          data: page([RUN], 30, 0), currentData: undefined,
+          isLoading: false, isFetching: true, refetch: vi.fn(),
+        }
+      }
+      return {
+        data: page([RUN], 30, 0), currentData: page([RUN], 30, 0),
+        isLoading: false, isFetching: false, refetch: vi.fn(),
+      }
+    })
+    await mount()
+    await click(button('View history for Daily evidence'))
+    const next = button('Next runs')
+    next.focus()
+
+    await click(next)
+
+    expect(container.textContent).toContain('Loading runs for Daily evidence…')
+    expect(button('Next runs').disabled).toBe(true)
+    expect(document.activeElement).toBe(button('Next runs'))
+  })
+
   it('paginates and refreshes selected history with bounded offsets', async () => {
     const refetch = vi.fn()
     mocks.runQuery.mockImplementation((args: { offset: number }) => ({

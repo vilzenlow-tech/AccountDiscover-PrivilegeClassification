@@ -95,7 +95,7 @@ export default function ReportSchedulesTable({
                       Delete {row.name}?
                     </p>
                     <p id={`delete-report-${row.id}-description`} className="text-xs text-red-700">
-                      Future runs stop. Existing run history and artifacts remain available.
+                      Deleting this schedule stops future runs. The database retains prior run and artifact records, but this page cannot browse them after deletion. Download needed artifacts first.
                     </p>
                     <div className="flex gap-2">
                       <ActionButton
