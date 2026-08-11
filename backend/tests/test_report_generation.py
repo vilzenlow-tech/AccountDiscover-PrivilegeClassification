@@ -104,6 +104,14 @@ def _render_row(**overrides) -> dict:
     return row
 
 
+def _first_rendered_row(row: dict, fmt: str) -> dict:
+    data, _ = render_rows([row], fmt)
+    if fmt == "csv":
+        return next(csv.DictReader(io.StringIO(data.decode("utf-8"))))
+    sheet = load_workbook(io.BytesIO(data))["Lifecycle"]
+    return dict(zip(EXPECTED_COLUMNS, (cell.value for cell in sheet[2]), strict=True))
+
+
 def test_gzip_roundtrips():
     raw = b"hostname,account_name\nhost1,alice\n"
 
@@ -217,6 +225,42 @@ def test_xlsx_neutralizes_spreadsheet_formula_prefixes():
     for cell, stored_value in zip(sheet[2][:6], stored_values, strict=True):
         assert cell.value == stored_value
         assert cell.data_type != "f"
+
+
+@pytest.mark.parametrize("fmt", ["csv", "xlsx"])
+def test_renderers_neutralize_formula_prefixes_after_ignorable_leading_text(fmt):
+    malicious = {
+        "hostname": "   =1+1",
+        "ip_address": "\ufeff+1+1",
+        "account_name": "\xa0-1+1",
+        "previous_account_name": "\t\r@SUM(A1:A2)",
+        "auth_source": "\x00=cmd",
+    }
+
+    rendered = _first_rendered_row(
+        _render_row(**malicious, classification="  Normal", ticket_reference="SAFE-123"),
+        fmt,
+    )
+
+    assert rendered["hostname"] == "'   =1+1"
+    assert rendered["ip_address"] == "'\ufeff+1+1"
+    assert rendered["account_name"] == "'\xa0-1+1"
+    expected_control_prefix = "'\t\n@SUM(A1:A2)" if fmt == "xlsx" else "'\t\r@SUM(A1:A2)"
+    assert rendered["previous_account_name"] == expected_control_prefix
+    assert rendered["auth_source"] == "'\\x00=cmd"
+    assert rendered["classification"] == "  Normal"
+    assert rendered["ticket_reference"] == "SAFE-123"
+
+
+@pytest.mark.parametrize("fmt", ["csv", "xlsx"])
+def test_renderers_escape_xml_illegal_controls_as_visible_audit_text(fmt):
+    rendered = _first_rendered_row(
+        _render_row(account_name="alice\x00admin\x0bops", hostname="ordinary-host"),
+        fmt,
+    )
+
+    assert rendered["account_name"] == "alice\\x00admin\\x0Bops"
+    assert rendered["hostname"] == "ordinary-host"
 
 
 def test_lifecycle_rows_use_half_open_window_default_type_and_stable_order(db_session):

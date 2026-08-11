@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import io
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +15,9 @@ from sqlalchemy.orm import Session
 from app.models.account_lifecycle import AccountLifecycleEvent
 from app.models.enums import PLATFORM_SCOPE, EventRisk, LifecycleEventType, ReportType
 from app.services.lifecycle_coverage import compute_coverage
+
+MAX_REPORT_ROWS = 50_000
+MAX_RAW_ARTIFACT_BYTES = 25 * 1024 * 1024
 
 # Stable column order: a report whose columns move between runs is not evidence.
 LIFECYCLE_COLUMNS: tuple[str, ...] = (
@@ -63,13 +67,19 @@ _COLUMN_WIDTHS: tuple[float, ...] = (
     22,
     18,
 )
-_DANGEROUS_SPREADSHEET_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_DANGEROUS_FORMULA_PREFIXES = frozenset("=+-@")
+_VALID_EVENT_TYPES = frozenset(value.value for value in LifecycleEventType)
+_VALID_RISKS = frozenset(value.value for value in EventRisk)
 _RISK_ORDER = {
     EventRisk.critical: 0,
     EventRisk.high: 1,
     EventRisk.medium: 2,
     EventRisk.low: 3,
 }
+
+
+class ReportSizeLimitExceeded(ValueError):
+    """A report exceeded a supported materialization or artifact boundary."""
 
 
 @dataclass(frozen=True)
@@ -82,7 +92,7 @@ class ReportArtifact:
 
 def gzip_bytes(raw: bytes) -> bytes:
     """Compress report bytes for immutable storage."""
-    return gzip.compress(raw)
+    return gzip.compress(raw, mtime=0)
 
 
 def _as_utc(value: datetime, *, name: str) -> datetime:
@@ -97,6 +107,39 @@ def _validated_bounds(start: datetime, end: datetime) -> tuple[datetime, datetim
     if start_utc > end_utc:
         raise ValueError("start must be on or before end")
     return start_utc, end_utc
+
+
+def _validated_parameters(parameters: dict) -> tuple[list[str], bool, str | None, str | None]:
+    if type(parameters) is not dict:
+        raise ValueError("parameters must be a dictionary")
+
+    raw_event_types = parameters.get("event_types")
+    if raw_event_types is None or (type(raw_event_types) is list and not raw_event_types):
+        event_types = [LifecycleEventType.created.value]
+    elif type(raw_event_types) is not list or not all(
+        type(value) is str and value in _VALID_EVENT_TYPES for value in raw_event_types
+    ):
+        raise ValueError(
+            "parameters.event_types must be a list of valid lifecycle event types"
+        )
+    else:
+        event_types = raw_event_types
+
+    only_privileged = parameters.get("only_privileged", False)
+    if "only_privileged" in parameters and type(only_privileged) is not bool:
+        raise ValueError("parameters.only_privileged must be a boolean")
+
+    scope = parameters.get("scope")
+    if scope is not None and (type(scope) is not str or scope not in {"os", "db"}):
+        raise ValueError("parameters.scope must be one of: os, db")
+
+    min_risk = parameters.get("min_risk")
+    if min_risk is not None and (
+        type(min_risk) is not str or min_risk not in _VALID_RISKS
+    ):
+        raise ValueError("parameters.min_risk must be one of: critical, high, medium, low")
+
+    return event_types, only_privileged, scope, min_risk
 
 
 def _enum_value(value: Any) -> Any:
@@ -116,25 +159,23 @@ def lifecycle_rows(
 ) -> list[dict]:
     """Return stable evidence rows for lifecycle events in the half-open `[start, end)` range."""
     start, end = _validated_bounds(start, end)
+    event_types, only_privileged, scope, min_risk = _validated_parameters(parameters)
     query = db.query(AccountLifecycleEvent).filter(
         AccountLifecycleEvent.detected_at >= start,
         AccountLifecycleEvent.detected_at < end,
         AccountLifecycleEvent.collection_mode.is_distinct_from("mock"),
     )
 
-    event_types = parameters.get("event_types") or [LifecycleEventType.created.value]
     query = query.filter(AccountLifecycleEvent.event_type.in_(event_types))
 
-    if parameters.get("only_privileged"):
+    if only_privileged:
         query = query.filter(AccountLifecycleEvent.is_privileged_at_event.is_(True))
 
-    scope = parameters.get("scope")
     if scope in ("os", "db"):
         wanted_platforms = [platform for platform, value in PLATFORM_SCOPE.items() if value == scope]
         query = query.filter(AccountLifecycleEvent.platform.in_(wanted_platforms))
 
-    min_risk = parameters.get("min_risk")
-    if min_risk:
+    if min_risk is not None:
         threshold = _RISK_ORDER[EventRisk(min_risk)]
         allowed_risks = [risk for risk, order in _RISK_ORDER.items() if order <= threshold]
         query = query.filter(AccountLifecycleEvent.risk_at_event.in_(allowed_risks))
@@ -142,7 +183,11 @@ def lifecycle_rows(
     events = query.order_by(
         AccountLifecycleEvent.detected_at.desc(),
         AccountLifecycleEvent.id.asc(),
-    ).all()
+    ).limit(MAX_REPORT_ROWS + 1).all()
+    if len(events) > MAX_REPORT_ROWS:
+        raise ReportSizeLimitExceeded(
+            f"report exceeds maximum row count of {MAX_REPORT_ROWS}"
+        )
     return [
         {
             "detected_at": _iso_utc(event.detected_at),
@@ -173,10 +218,59 @@ def lifecycle_rows(
     ]
 
 
+def _is_ignorable_formula_prefix(value: str) -> bool:
+    return value.isspace() or unicodedata.category(value) in {"Cc", "Cf"}
+
+
+def _starts_spreadsheet_formula(value: str) -> bool:
+    for character in value:
+        if _is_ignorable_formula_prefix(character):
+            continue
+        return character in _DANGEROUS_FORMULA_PREFIXES
+    return False
+
+
+def _visible_xml_safe(value: str) -> str:
+    result: list[str] = []
+    for character in value:
+        codepoint = ord(character)
+        xml_legal = (
+            codepoint in {0x09, 0x0A, 0x0D}
+            or 0x20 <= codepoint <= 0xD7FF
+            or 0xE000 <= codepoint <= 0xFFFD
+            or 0x10000 <= codepoint <= 0x10FFFF
+        )
+        if xml_legal:
+            result.append(character)
+        elif codepoint <= 0xFF:
+            result.append(f"\\x{codepoint:02X}")
+        else:
+            result.append(f"\\u{codepoint:04X}")
+    return "".join(result)
+
+
 def _safe_spreadsheet_value(value: Any) -> Any:
-    if isinstance(value, str) and value.startswith(_DANGEROUS_SPREADSHEET_PREFIXES):
-        return f"'{value}"
+    if isinstance(value, str):
+        is_formula = _starts_spreadsheet_formula(value)
+        value = _visible_xml_safe(value)
+        if is_formula:
+            return f"'{value}"
     return value
+
+
+def _enforce_row_limit(rows: list[dict]) -> None:
+    if len(rows) > MAX_REPORT_ROWS:
+        raise ReportSizeLimitExceeded(
+            f"report exceeds maximum row count of {MAX_REPORT_ROWS}"
+        )
+
+
+def _enforce_raw_size(raw: bytes) -> bytes:
+    if len(raw) > MAX_RAW_ARTIFACT_BYTES:
+        raise ReportSizeLimitExceeded(
+            f"report artifact exceeds maximum raw size of {MAX_RAW_ARTIFACT_BYTES} bytes"
+        )
+    return raw
 
 
 def _render_csv(rows: list[dict]) -> bytes:
@@ -217,34 +311,39 @@ def _set_xlsx_number_format(cell, value: Any) -> None:
 
 def _render_xlsx(rows: list[dict]) -> bytes:
     from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Lifecycle"
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Lifecycle")
     sheet.sheet_view.showGridLines = False
     sheet.freeze_panes = "A2"
+    last_column = get_column_letter(len(LIFECYCLE_COLUMNS))
+    sheet.auto_filter.ref = f"A1:{last_column}{len(rows) + 1}"
+    for index, width in enumerate(_COLUMN_WIDTHS, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.row_dimensions[1].height = 30
 
-    sheet.append(list(LIFECYCLE_COLUMNS))
     header_fill = PatternFill(fill_type="solid", fgColor="1F4E78")
-    for cell in sheet[1]:
+    header_cells = []
+    for column in LIFECYCLE_COLUMNS:
+        cell = WriteOnlyCell(sheet, value=column)
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    sheet.row_dimensions[1].height = 30
+        header_cells.append(cell)
+    sheet.append(header_cells)
 
-    for row_index, row in enumerate(rows, start=2):
-        for column_index, column in enumerate(LIFECYCLE_COLUMNS, start=1):
+    for row in rows:
+        row_cells = []
+        for column in LIFECYCLE_COLUMNS:
             value = _xlsx_value(row.get(column, ""))
-            cell = sheet.cell(row=row_index, column=column_index, value=value)
+            cell = WriteOnlyCell(sheet, value=value)
             _set_xlsx_number_format(cell, value)
             cell.alignment = Alignment(vertical="top")
-
-    for index, width in enumerate(_COLUMN_WIDTHS, start=1):
-        sheet.column_dimensions[get_column_letter(index)].width = width
-    last_column = get_column_letter(len(LIFECYCLE_COLUMNS))
-    sheet.auto_filter.ref = f"A1:{last_column}{max(sheet.max_row, 1)}"
+            row_cells.append(cell)
+        sheet.append(row_cells)
 
     buffer = io.BytesIO()
     workbook.save(buffer)
@@ -253,9 +352,10 @@ def _render_xlsx(rows: list[dict]) -> bytes:
 
 def render_rows(rows: list[dict], fmt: str) -> tuple[bytes, str]:
     """Render rows; unknown formats fall back to CSV without failing a scheduled run."""
+    _enforce_row_limit(rows)
     if fmt == "xlsx":
-        return _render_xlsx(rows), "xlsx"
-    return _render_csv(rows), "csv"
+        return _enforce_raw_size(_render_xlsx(rows)), "xlsx"
+    return _enforce_raw_size(_render_csv(rows)), "csv"
 
 
 def generate_report(
