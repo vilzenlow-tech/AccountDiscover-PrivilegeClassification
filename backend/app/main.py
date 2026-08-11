@@ -16,22 +16,25 @@ from app.api.v1 import (
     assistant,
     audit,
     auth,
-    tags,
-    users,
-    connectors,
     connector_agents,
-    credentials as credentials_api,
+    connectors,
     dashboard,
-    expected_accounts,
     exceptions_api,
+    expected_accounts,
     exports,
     findings,
     lifecycle,
     password_policy,
+    report_schedules,
     rules,
-    scans,
     scan_profiles,
+    scans,
     schedules,
+    tags,
+    users,
+)
+from app.api.v1 import (
+    credentials as credentials_api,
 )
 from app.config import get_settings, validate_startup_settings
 from app.services.scheduler import build_scheduler
@@ -168,3 +171,4 @@ app.include_router(assistant.router, prefix=PREFIX)
 app.include_router(tags.router, prefix=PREFIX)
 app.include_router(connector_agents.router, prefix=PREFIX)
 app.include_router(password_policy.router, prefix=PREFIX)
+app.include_router(report_schedules.router, prefix=PREFIX)

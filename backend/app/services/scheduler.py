@@ -142,9 +142,23 @@ def _failed_dispatch_run(schedule, parameters: dict, now: datetime, error: str):
     )
 
 
+def prepare_report_run_snapshot(schedule, now: datetime) -> tuple[dict, datetime, datetime]:
+    """Validate and freeze one schedule exactly as dispatcher execution does."""
+    from app.services.report_window import report_window
+
+    if type(schedule.parameters) is not dict:
+        raise ValueError(_INVALID_PARAMETERS)
+    parameters = _snapshot_parameters(schedule)
+    window_start, window_end = report_window(
+        _aware_utc(schedule.last_success_at),
+        parameters.get("window_days", 1),
+        now,
+    )
+    return parameters, window_start, window_end
+
+
 def _claim_and_create_report_run(schedule_id: uuid.UUID, now: datetime) -> uuid.UUID | None:
     from app.models.report_schedule import ReportRun
-    from app.services.report_window import report_window
 
     with SessionLocal() as db:
         try:
@@ -175,27 +189,9 @@ def _claim_and_create_report_run(schedule_id: uuid.UUID, now: datetime) -> uuid.
                 return None
 
             schedule.next_run_at = next_run
-            if type(schedule.parameters) is not dict:
-                db.add(
-                    _failed_dispatch_run(
-                        schedule,
-                        parameters,
-                        now,
-                        _INVALID_PARAMETERS,
-                    )
-                )
-                db.commit()
-                log.warning(
-                    "report.schedule_dispatch_failed",
-                    schedule_id=str(schedule_id),
-                    category="parameters",
-                    error_type="ValueError",
-                )
-                return None
             try:
-                window_start, window_end = report_window(
-                    _aware_utc(schedule.last_success_at),
-                    parameters.get("window_days", 1),
+                parameters, window_start, window_end = prepare_report_run_snapshot(
+                    schedule,
                     now,
                 )
             except (OverflowError, TypeError, ValueError) as exc:
