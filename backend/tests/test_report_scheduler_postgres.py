@@ -202,6 +202,72 @@ def test_locked_pending_run_is_busy_and_cannot_execute_concurrently(
 
 
 @pytest.mark.integration
+def test_two_dispatchers_share_one_delivery_dispatch_lease(
+    postgres_url, monkeypatch
+):
+    from app.workers import tasks
+
+    engine = create_engine(postgres_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(scheduler, "SessionLocal", factory)
+    with factory() as db:
+        run = ReportRun(
+            schedule_id=None,
+            report_type=ReportType.account_lifecycle,
+            parameters={
+                "_format": "csv",
+                "_schedule_name": "PG delivery dispatch",
+                "_email_recipients": ["audit@example.com"],
+            },
+            window_start=NOW - timedelta(days=1),
+            window_end=NOW,
+            status="success",
+            finished_at=NOW - timedelta(minutes=10),
+            delivery_status="pending",
+        )
+        db.add(run)
+        db.commit()
+        run_id = run.id
+
+    generation_queue = _Queue()
+    delivery_queue = _Queue()
+    monkeypatch.setattr(tasks, "run_report_task", generation_queue)
+    monkeypatch.setattr(tasks, "deliver_report_task", delivery_queue, raising=False)
+    workers = [
+        threading.Thread(target=scheduler.process_due_reports, kwargs={"now": NOW})
+        for _ in range(2)
+    ]
+    try:
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+
+        assert delivery_queue.calls == [
+            (str(run_id), f"report-delivery-{run_id}")
+        ]
+        with factory() as db:
+            run = db.get(ReportRun, run_id)
+            assert run.delivery_status == "queued"
+            assert run.delivery_started_at == NOW
+
+        scheduler.process_due_reports(now=NOW + timedelta(minutes=6))
+        scheduler.process_due_reports(now=NOW + timedelta(minutes=6))
+        assert delivery_queue.calls == [
+            (str(run_id), f"report-delivery-{run_id}"),
+            (str(run_id), f"report-delivery-{run_id}"),
+        ]
+    finally:
+        for worker in workers:
+            worker.join(timeout=1)
+        with factory() as db:
+            db.query(ReportRun).filter_by(id=run_id).delete()
+            db.commit()
+        engine.dispose()
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("late_outcome", ["success", "failure"])
 def test_recovered_attempt_is_fenced_from_stale_worker_completion(
     postgres_url, monkeypatch, late_outcome

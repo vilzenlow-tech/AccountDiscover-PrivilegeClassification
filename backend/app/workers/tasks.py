@@ -77,19 +77,16 @@ def run_report_task(run_id: str) -> dict:
     except (TypeError, ValueError):
         return {"error": "invalid_run_id"}
 
-    from app.models.report_schedule import ReportRun
-    from app.services.report_execution import execute_report_run
+    from app.services.report_execution import (
+        claim_report_delivery_for_dispatch,
+        execute_report_run,
+    )
 
     with SessionLocal() as db:
         result = execute_report_run(db, parsed_id)
-        run = db.get(ReportRun, parsed_id)
-        delivery_pending = (
-            run is not None
-            and run.status == "success"
-            and run.delivery_status == "pending"
-        )
+        delivery_claimed = claim_report_delivery_for_dispatch(db, parsed_id)
 
-    if delivery_pending:
+    if delivery_claimed:
         try:
             deliver_report_task.apply_async(
                 args=[str(parsed_id)],

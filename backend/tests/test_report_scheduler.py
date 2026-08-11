@@ -374,10 +374,11 @@ def test_lease_expired_running_run_is_reset_and_reenqueued(monkeypatch, session_
     ("delivery_status", "delivery_started_at"),
     [
         ("pending", None),
+        ("queued", NOW - timedelta(minutes=10)),
         ("sending", NOW - timedelta(hours=2)),
     ],
 )
-def test_delivery_pending_or_stale_sending_success_is_reenqueued_without_regeneration(
+def test_delivery_pending_or_expired_lease_is_claimed_once_without_regeneration(
     monkeypatch,
     session_factory,
     delivery_status,
@@ -408,15 +409,13 @@ def test_delivery_pending_or_stale_sending_success_is_reenqueued_without_regener
     monkeypatch.setattr(tasks, "deliver_report_task", delivery_queue, raising=False)
 
     scheduler.process_due_reports(now=NOW)
+    scheduler.process_due_reports(now=NOW)
 
     with session_factory() as db:
         recovered = db.get(ReportRun, run_id)
         assert recovered.status == "success"
-        assert recovered.delivery_status == delivery_status
-        if delivery_started_at is None:
-            assert recovered.delivery_started_at is None
-        else:
-            assert _utc(recovered.delivery_started_at) == delivery_started_at
+        assert recovered.delivery_status == "queued"
+        assert _utc(recovered.delivery_started_at) == NOW
     assert generation_queue.calls == []
     assert delivery_queue.calls == [run_id]
 

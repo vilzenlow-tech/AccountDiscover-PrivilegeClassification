@@ -22,7 +22,8 @@ log = structlog.get_logger()
 
 _GENERATION_FAILED = "Report generation failed."
 _DELIVERY_FAILED = "Report delivery failed; email delivery skipped."
-_DELIVERY_LEASE = timedelta(hours=1)
+_DELIVERY_DISPATCH_GRACE = timedelta(minutes=5)
+_DELIVERY_SEND_LEASE = timedelta(hours=1)
 
 
 def _report_run_claim_statement(run_id: uuid.UUID):
@@ -35,24 +36,114 @@ def _report_run_claim_statement(run_id: uuid.UUID):
 
 
 def _report_delivery_claim_statement(run_id: uuid.UUID, now: datetime):
-    """Claim pending or lease-expired email delivery without waiting."""
+    """Claim queued, legacy pending, or send-lease-expired delivery."""
     return (
         select(ReportRun)
         .where(
             ReportRun.id == run_id,
             ReportRun.status == "success",
             or_(
+                ReportRun.delivery_status == "queued",
                 ReportRun.delivery_status == "pending",
                 and_(
                     ReportRun.delivery_status == "sending",
                     ReportRun.delivery_started_at.is_not(None),
-                    ReportRun.delivery_started_at <= now - _DELIVERY_LEASE,
+                    ReportRun.delivery_started_at <= now - _DELIVERY_SEND_LEASE,
                 ),
             ),
         )
         .with_for_update(skip_locked=True)
         .execution_options(populate_existing=True)
     )
+
+
+def report_delivery_dispatch_predicate(
+    now: datetime,
+    *,
+    pending_before: datetime | None = None,
+):
+    """Return rows eligible for a fresh broker-dispatch lease."""
+    pending = ReportRun.delivery_status == "pending"
+    if pending_before is not None:
+        pending = and_(
+            pending,
+            ReportRun.finished_at.is_not(None),
+            ReportRun.finished_at <= pending_before,
+        )
+    return and_(
+        ReportRun.status == "success",
+        or_(
+            pending,
+            and_(
+                ReportRun.delivery_status == "queued",
+                or_(
+                    ReportRun.delivery_started_at.is_(None),
+                    ReportRun.delivery_started_at <= now - _DELIVERY_DISPATCH_GRACE,
+                ),
+            ),
+            and_(
+                ReportRun.delivery_status == "sending",
+                ReportRun.delivery_started_at.is_not(None),
+                ReportRun.delivery_started_at <= now - _DELIVERY_SEND_LEASE,
+            ),
+        ),
+    )
+
+
+def _report_delivery_dispatch_claim_statement(
+    run_id: uuid.UUID,
+    now: datetime,
+    *,
+    pending_before: datetime | None = None,
+):
+    return (
+        select(ReportRun)
+        .where(
+            ReportRun.id == run_id,
+            report_delivery_dispatch_predicate(
+                now,
+                pending_before=pending_before,
+            ),
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+
+
+def claim_report_delivery_for_dispatch(
+    db: Session,
+    run_id: uuid.UUID,
+    *,
+    now: datetime | None = None,
+    pending_before: datetime | None = None,
+) -> bool:
+    """Persist a broker-dispatch lease before publishing delivery work."""
+    claimed_at = now or datetime.now(UTC)
+    try:
+        run = db.execute(
+            _report_delivery_dispatch_claim_statement(
+                run_id,
+                claimed_at,
+                pending_before=pending_before,
+            )
+        ).scalar_one_or_none()
+        if run is None:
+            db.rollback()
+            return False
+        run.delivery_status = "queued"
+        run.delivery_started_at = claimed_at
+        run.delivery_error = None
+        db.commit()
+        return True
+    except Exception as exc:
+        db.rollback()
+        log.warning(
+            "report.delivery_dispatch_claim_failed",
+            run_id=str(run_id),
+            category="persistence",
+            error_type=type(exc).__name__,
+        )
+        return False
 
 
 def _locked_run_statement(run_id: uuid.UUID):

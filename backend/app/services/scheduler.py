@@ -22,6 +22,7 @@ _INVALID_CRON = "Invalid report schedule configuration."
 _INVALID_PARAMETERS = "Invalid report parameters."
 _REPORT_DISPATCH_GRACE = timedelta(minutes=5)
 _REPORT_RUN_LEASE = timedelta(hours=1)
+_REPORT_DELIVERY_RECOVERY_BATCH = 100
 
 
 def _next_run(cron_expr: str, *, previous: datetime | None = None) -> datetime | None:
@@ -261,25 +262,40 @@ def _recoverable_report_run_predicate(now: datetime):
 
 
 def _recoverable_delivery_predicate(now: datetime):
-    from app.models.report_schedule import ReportRun
+    from app.services.report_execution import report_delivery_dispatch_predicate
 
     dispatch_cutoff = now - _REPORT_DISPATCH_GRACE
-    lease_cutoff = now - _REPORT_RUN_LEASE
-    return and_(
-        ReportRun.status == "success",
-        or_(
-            and_(
-                ReportRun.delivery_status == "pending",
-                ReportRun.finished_at.is_not(None),
-                ReportRun.finished_at <= dispatch_cutoff,
-            ),
-            and_(
-                ReportRun.delivery_status == "sending",
-                ReportRun.delivery_started_at.is_not(None),
-                ReportRun.delivery_started_at <= lease_cutoff,
-            ),
-        ),
+    return report_delivery_dispatch_predicate(
+        now,
+        pending_before=dispatch_cutoff,
     )
+
+
+def _recoverable_delivery_candidate_statement(now: datetime):
+    from app.models.report_schedule import ReportRun
+
+    return (
+        select(ReportRun.id)
+        .where(_recoverable_delivery_predicate(now))
+        .order_by(
+            ReportRun.finished_at,
+            ReportRun.delivery_started_at,
+            ReportRun.id,
+        )
+        .limit(_REPORT_DELIVERY_RECOVERY_BATCH)
+    )
+
+
+def _claim_recoverable_report_delivery(run_id: uuid.UUID, now: datetime) -> bool:
+    from app.services.report_execution import claim_report_delivery_for_dispatch
+
+    with SessionLocal() as db:
+        return claim_report_delivery_for_dispatch(
+            db,
+            run_id,
+            now=now,
+            pending_before=now - _REPORT_DISPATCH_GRACE,
+        )
 
 
 def _claim_recoverable_report_run(run_id: uuid.UUID, now: datetime) -> bool:
@@ -365,20 +381,13 @@ def _recover_report_runs(now: datetime, run_report_task) -> None:
 
 
 def _recover_report_deliveries(now: datetime, deliver_report_task) -> None:
-    from app.models.report_schedule import ReportRun
-
     with SessionLocal() as db:
-        candidate_ids = list(
-            db.scalars(
-                select(ReportRun.id)
-                .where(_recoverable_delivery_predicate(now))
-                .order_by(ReportRun.finished_at, ReportRun.id)
-            )
-        )
+        candidate_ids = list(db.scalars(_recoverable_delivery_candidate_statement(now)))
         db.rollback()
 
     for run_id in candidate_ids:
-        _enqueue_report_delivery(deliver_report_task, run_id)
+        if _claim_recoverable_report_delivery(run_id, now):
+            _enqueue_report_delivery(deliver_report_task, run_id)
 
 
 def process_due_reports(*, now: datetime | None = None) -> None:

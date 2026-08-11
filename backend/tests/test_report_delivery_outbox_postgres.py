@@ -83,12 +83,16 @@ def _cleanup(factory, run_id):
 
 
 @pytest.mark.integration
-def test_two_delivery_workers_claim_one_pending_email_and_send_once(
+def test_two_delivery_workers_claim_one_queued_email_and_send_once(
     postgres_url, monkeypatch
 ):
     engine = create_engine(postgres_url)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
-    run_id = _seed(factory)
+    run_id = _seed(
+        factory,
+        delivery_status="queued",
+        delivery_started_at=NOW - timedelta(seconds=1),
+    )
     entered = threading.Event()
     release = threading.Event()
     sends = []

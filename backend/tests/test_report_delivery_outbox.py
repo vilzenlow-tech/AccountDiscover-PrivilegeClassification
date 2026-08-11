@@ -144,7 +144,8 @@ def test_generation_task_publishes_delivery_only_after_phase1_is_durable(
                 run = db.get(ReportRun, run_id)
                 schedule = db.get(ReportSchedule, schedule_id)
                 assert run.status == "success"
-                assert run.delivery_status == "pending"
+                assert run.delivery_status == "queued"
+                assert run.delivery_started_at is not None
                 assert run.artifact_gzip == _artifact().gzipped
                 assert run.coverage_snapshot == _artifact().coverage
                 assert _utc(schedule.last_success_at) == NOW
@@ -189,7 +190,7 @@ def test_no_recipients_commit_not_requested_without_email_publish(
     assert queued == []
 
 
-def test_ambiguous_delivery_publish_exception_keeps_success_pending(
+def test_ambiguous_delivery_publish_exception_keeps_success_queued(
     monkeypatch, session_factory
 ):
     from app.workers import tasks
@@ -214,7 +215,8 @@ def test_ambiguous_delivery_publish_exception_keeps_success_pending(
     with session_factory() as db:
         run = db.get(ReportRun, run_id)
         assert run.status == "success"
-        assert run.delivery_status == "pending"
+        assert run.delivery_status == "queued"
+        assert run.delivery_started_at is not None
         assert run.delivery_error is None
     assert result == {"status": "success", "rows": 1}
     assert published == [([str(run_id)], f"report-delivery-{run_id}")]
@@ -229,7 +231,8 @@ def test_delivery_celery_task_validates_uuid_and_has_no_autoretry(
     _, run_id = _seed(
         session_factory,
         status="success",
-        delivery_status="pending",
+        delivery_status="queued",
+        delivery_started_at=NOW - timedelta(minutes=1),
         durable_artifact=True,
     )
     seen = []
@@ -365,10 +368,7 @@ def test_duplicate_success_tasks_never_regenerate_or_duplicate_notification(
     with session_factory() as db:
         assert db.query(Notification).filter_by(kind="report.ready").count() == 1
     assert first == second == {"status": "success", "rows": 1}
-    assert queued == [
-        ([str(run_id)], f"report-delivery-{run_id}"),
-        ([str(run_id)], f"report-delivery-{run_id}"),
-    ]
+    assert queued == [([str(run_id)], f"report-delivery-{run_id}")]
 
 
 def test_delivery_claim_is_idempotent_and_stale_sending_is_recoverable(
