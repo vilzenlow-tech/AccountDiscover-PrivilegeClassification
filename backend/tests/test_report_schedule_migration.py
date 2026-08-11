@@ -371,7 +371,7 @@ def _assert_orm_roundtrip_and_set_null(engine: Engine) -> None:
 
 
 @pytest.mark.integration
-def test_0017_upgrades_applied_0016_and_downgrade_reupgrade_is_safe(
+def test_0016_schema_matches_orm_and_downgrade_reupgrade_is_safe(
     report_migration_database_url: str,
 ):
     database_url = report_migration_database_url
@@ -387,49 +387,10 @@ def test_0017_upgrades_applied_0016_and_downgrade_reupgrade_is_safe(
         finally:
             engine.dispose()
 
-        _run_alembic(database_url, "upgrade", "0016")
-        existing_run_id = uuid.uuid4()
-        engine = create_engine(database_url)
-        try:
-            inspector = inspect(engine)
-            run_columns = {column["name"] for column in inspector.get_columns("report_runs")}
-            assert "delivery_status" not in run_columns
-            assert "delivery_started_at" not in run_columns
-            with engine.begin() as connection:
-                connection.execute(
-                    text(
-                        """
-                        INSERT INTO report_runs (
-                            id, report_type, parameters, window_start, window_end
-                        ) VALUES (
-                            :id, 'account_lifecycle', CAST(:parameters AS JSONB),
-                            :window_start, :window_end
-                        )
-                        """
-                    ),
-                    {
-                        "id": existing_run_id,
-                        "parameters": "{}",
-                        "window_start": datetime(2026, 7, 1, tzinfo=UTC),
-                        "window_end": datetime(2026, 8, 1, tzinfo=UTC),
-                    },
-                )
-        finally:
-            engine.dispose()
-
         _run_alembic(database_url, "upgrade", "head")
         engine = create_engine(database_url)
         try:
             _assert_schema_contract(engine)
-            with engine.connect() as connection:
-                migrated_delivery = connection.execute(
-                    text(
-                        "SELECT delivery_status, delivery_started_at "
-                        "FROM report_runs WHERE id = :id"
-                    ),
-                    {"id": existing_run_id},
-                ).one()
-            assert migrated_delivery == ("not_requested", None)
             _assert_orm_roundtrip_and_set_null(engine)
         finally:
             engine.dispose()

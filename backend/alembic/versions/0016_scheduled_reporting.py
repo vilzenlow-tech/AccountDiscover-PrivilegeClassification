@@ -82,6 +82,13 @@ def upgrade() -> None:
         sa.Column("error_detail", sa.Text(), nullable=True),
         sa.Column("delivery_error", sa.Text(), nullable=True),
         sa.Column(
+            "delivery_status",
+            sa.String(16),
+            nullable=False,
+            server_default="not_requested",
+        ),
+        sa.Column("delivery_started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
             server_default=sa.func.now(),
@@ -90,6 +97,11 @@ def upgrade() -> None:
     )
     op.create_index("ix_report_runs_schedule_id", "report_runs", ["schedule_id"])
     op.create_index("ix_report_runs_status", "report_runs", ["status"])
+    op.create_index(
+        "ix_report_runs_delivery_recovery",
+        "report_runs",
+        ["status", "delivery_status", "delivery_started_at"],
+    )
 
 
 def downgrade() -> None:

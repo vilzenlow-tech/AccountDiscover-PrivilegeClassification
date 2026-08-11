@@ -6,24 +6,21 @@ import io
 from pathlib import Path
 from types import ModuleType
 
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import Boolean, DateTime, Integer, LargeBinary, String, Text
 from sqlalchemy.dialects.postgresql import ENUM as PgEnum
 
 from app.db import Base
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-MIGRATION_PATHS = {
-    "0016": BACKEND_DIR / "alembic" / "versions" / "0016_scheduled_reporting.py",
-    "0017": BACKEND_DIR / "alembic" / "versions" / "0017_report_delivery_outbox.py",
-}
+MIGRATION_PATH = BACKEND_DIR / "alembic" / "versions" / "0016_scheduled_reporting.py"
 
 
-def _migration_module(revision: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        f"scheduled_reporting_{revision}", MIGRATION_PATHS[revision]
-    )
+def _migration_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("scheduled_reporting_0016", MIGRATION_PATH)
     if spec is None or spec.loader is None:
         raise AssertionError("could not load scheduled-reporting migration")
     module = importlib.util.module_from_spec(spec)
@@ -139,7 +136,7 @@ def test_report_models_are_registered_in_shared_metadata_and_exports():
 
 
 def test_migration_0016_extends_0015_and_emits_complete_postgresql_schema():
-    migration = _migration_module("0016")
+    migration = _migration_module()
 
     assert migration.revision == "0016"
     assert migration.down_revision == "0015"
@@ -154,11 +151,15 @@ def test_migration_0016_extends_0015_and_emits_complete_postgresql_schema():
     assert "FOREIGN KEY(schedule_id) REFERENCES report_schedules (id) ON DELETE SET NULL" in upgrade_sql
     assert "CREATE INDEX ix_report_runs_schedule_id" in upgrade_sql
     assert "CREATE INDEX ix_report_runs_status" in upgrade_sql
+    assert (
+        "CREATE INDEX ix_report_runs_delivery_recovery ON report_runs "
+        "(status, delivery_status, delivery_started_at)"
+    ) in upgrade_sql
     assert "DEFAULT 'csv'" in upgrade_sql
     assert "DEFAULT true" in upgrade_sql
     assert "DEFAULT 'pending'" in upgrade_sql
-    assert "delivery_status" not in upgrade_sql
-    assert "delivery_started_at" not in upgrade_sql
+    assert "delivery_status VARCHAR(16) DEFAULT 'not_requested' NOT NULL" in upgrade_sql
+    assert "delivery_started_at TIMESTAMP WITH TIME ZONE" in upgrade_sql
 
     downgrade_sql = _offline_sql(migration.downgrade)
     assert "DROP TABLE report_runs" in downgrade_sql
@@ -172,24 +173,11 @@ def test_migration_0016_extends_0015_and_emits_complete_postgresql_schema():
     )
 
 
-def test_migration_0017_adds_and_reverses_delivery_outbox_schema():
-    migration = _migration_module("0017")
+def test_scheduled_reporting_revision_0016_is_the_sole_head():
+    config = Config()
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
 
-    assert migration.revision == "0017"
-    assert migration.down_revision == "0016"
-
-    upgrade_sql = _offline_sql(migration.upgrade)
-    assert "ADD COLUMN delivery_status VARCHAR(16) DEFAULT 'not_requested' NOT NULL" in upgrade_sql
-    assert "ADD COLUMN delivery_started_at TIMESTAMP WITH TIME ZONE" in upgrade_sql
-    assert (
-        "CREATE INDEX ix_report_runs_delivery_recovery ON report_runs "
-        "(status, delivery_status, delivery_started_at)"
-    ) in upgrade_sql
-
-    downgrade_sql = _offline_sql(migration.downgrade)
-    assert "DROP INDEX ix_report_runs_delivery_recovery" in downgrade_sql
-    assert "DROP COLUMN delivery_started_at" in downgrade_sql
-    assert "DROP COLUMN delivery_status" in downgrade_sql
+    assert ScriptDirectory.from_config(config).get_heads() == ["0016"]
 
 
 def test_declared_column_shapes_match_the_plan_contract():
