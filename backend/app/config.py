@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     lifecycle_coverage_sla_days: int = Field(
         default=7, ge=0, alias="LIFECYCLE_COVERAGE_SLA_DAYS"
     )
+    # Optional email delivery. Store only a vault reference; resolve the
+    # password at send time and never place secret material in settings.
+    smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
+    smtp_username: str | None = Field(default=None, alias="SMTP_USERNAME")
+    smtp_password_vault_ref: str | None = Field(
+        default=None, alias="SMTP_PASSWORD_VAULT_REF"
+    )
+    smtp_use_tls: bool = Field(default=True, alias="SMTP_USE_TLS")
+    smtp_from: str | None = Field(default=None, alias="SMTP_FROM")
 
     database_url: str = Field(
         default="postgresql+psycopg://adpct:adpct@postgres:5432/adpct",
