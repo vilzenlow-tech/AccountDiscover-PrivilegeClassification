@@ -243,6 +243,13 @@ class TagStatus(str, enum.Enum):
     inactive = "inactive"
 
 
+class ReportType(str, enum.Enum):
+    # Variants such as "new PIDs only" and "OS only" belong in report
+    # parameters. Keeping the report family as an enum leaves room for future
+    # housekeeping and user-access-review report families without schema churn.
+    account_lifecycle = "account_lifecycle"
+
+
 # ── Connector Agent Framework ─────────────────────────────────────────────────
 
 class ConnectorAgentStatus(str, enum.Enum):

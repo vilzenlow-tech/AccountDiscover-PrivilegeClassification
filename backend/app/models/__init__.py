@@ -36,6 +36,7 @@ from app.models.job import (
     BulkImportJob,
 )
 from app.models.notification import Notification
+from app.models.report_schedule import ReportRun, ReportSchedule
 from app.models.rule import ClassificationRule
 from app.models.user import Role, User, user_roles
 
@@ -59,6 +60,8 @@ __all__ = [
     "ScanBlackoutWindow",
     "BulkImportJob",
     "Notification",
+    "ReportRun",
+    "ReportSchedule",
     "ClassificationRule",
     "Role",
     "User",
