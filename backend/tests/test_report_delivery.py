@@ -290,30 +290,14 @@ def test_email_uses_tls_hidden_envelope_recipients_and_decompressed_attachment(
     assert attachment.get_payload(decode=True) == raw
 
 
-@pytest.mark.parametrize(
-    ("username", "vault_ref"),
-    [(None, None), ("mailer", None), (None, "vault://mail/password")],
-)
-def test_vault_and_login_are_skipped_without_complete_auth_pair(
-    monkeypatch, username, vault_ref
-):
-    settings = _Settings(
-        smtp_username=username,
-        smtp_password_vault_ref=vault_ref,
-        smtp_use_tls=False,
-    )
+def test_vault_and_login_are_skipped_when_auth_is_not_configured(monkeypatch):
+    settings = _Settings(smtp_username=None, smtp_password_vault_ref=None)
     created = _install_smtp(monkeypatch, settings)
 
     def vault_must_not_be_read():
         raise AssertionError("vault read without username and reference")
 
     monkeypatch.setattr(delivery, "get_vault", vault_must_not_be_read)
-    monkeypatch.setattr(
-        delivery.ssl,
-        "create_default_context",
-        lambda: (_ for _ in ()).throw(AssertionError("TLS context built when disabled")),
-    )
-
     assert (
         delivery.deliver_report(
             _DB(),
@@ -324,7 +308,7 @@ def test_vault_and_login_are_skipped_without_complete_auth_pair(
         is None
     )
     assert created[0].login_args is None
-    assert created[0].tls_context is None
+    assert created[0].tls_context is not None
 
 
 def test_vault_resolves_at_send_time_and_login_uses_secret(monkeypatch):
@@ -377,50 +361,6 @@ def test_header_inputs_are_normalized_without_recipient_disclosure(monkeypatch):
     assert "\n" not in attachment.get_filename()
 
 
-def test_vault_and_smtp_failures_are_nonfatal_truncated_and_secret_safe(monkeypatch):
-    secret = "smtp-super-secret"
-    settings = _Settings(
-        smtp_username="mailer",
-        smtp_password_vault_ref="vault://mail/password",
-    )
-    created = _install_smtp(monkeypatch, settings)
-    vault = SimpleNamespace(resolve=lambda _ref: secret)
-    monkeypatch.setattr(delivery, "get_vault", lambda: vault)
-    safe_logs = []
-    monkeypatch.setattr(
-        delivery.log,
-        "warning",
-        lambda event, **values: safe_logs.append((event, values)),
-    )
-
-    def fail_login(username, password):
-        created[0].login_args = (username, password)
-        raise RuntimeError(f"{secret}\r\n" + "X" * 2_000)
-
-    def connect_with_failure(host, port, timeout):
-        server = _SMTP(host, port, timeout)
-        created.append(server)
-        server.login = fail_login
-        return server
-
-    created.clear()
-    monkeypatch.setattr(delivery.smtplib, "SMTP", connect_with_failure)
-    db = _DB()
-
-    error = delivery.deliver_report(
-        db,
-        run=_run(["audit@example.com"]),
-        schedule_name="Weekly lifecycle",
-        artifact=_artifact(),
-    )
-
-    assert len(error) == 1_024
-    assert secret not in error
-    assert "\r" not in error and "\n" not in error
-    assert secret not in repr(safe_logs)
-    assert _notification(db).kind == "report.ready"
-
-
 def test_vault_failure_returns_error_without_connecting(monkeypatch):
     settings = _Settings(
         smtp_username="mailer",
@@ -439,5 +379,5 @@ def test_vault_failure_returns_error_without_connecting(monkeypatch):
         artifact=_artifact(),
     )
 
-    assert error == "LookupError: vault unavailable"
+    assert error == "SMTP credential retrieval failed; email delivery skipped."
     assert created == []

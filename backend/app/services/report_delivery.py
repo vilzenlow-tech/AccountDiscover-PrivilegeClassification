@@ -21,10 +21,24 @@ log = structlog.get_logger()
 
 _INVALID_RECIPIENTS = "Invalid email recipients; email delivery skipped."
 _MISSING_SMTP = "SMTP is not configured; email delivery skipped."
+_TLS_REQUIRED = "SMTP TLS is required; email delivery skipped."
+_INCOMPLETE_AUTH = "SMTP authentication is incomplete; email delivery skipped."
+_VAULT_FAILED = "SMTP credential retrieval failed; email delivery skipped."
+_ATTACHMENT_FAILED = "Report attachment preparation failed; email delivery skipped."
+_CONNECT_FAILED = "SMTP connection failed; email delivery skipped."
+_TLS_FAILED = "SMTP TLS negotiation failed; email delivery skipped."
+_AUTH_FAILED = "SMTP authentication failed; email delivery skipped."
+_RECIPIENTS_REJECTED = "SMTP rejected report recipients; email delivery skipped."
+_DELIVERY_FAILED = "SMTP delivery failed; email delivery skipped."
 
 
 class _EmailSendFailure(Exception):
     """An email failure whose text is safe to persist on a report run."""
+
+    def __init__(self, message: str, *, category: str, error_type: str) -> None:
+        super().__init__(message)
+        self.category = category
+        self.error_type = error_type
 
 
 def _contains_header_control(value: str) -> bool:
@@ -114,13 +128,22 @@ def _attachment_type(filename: str) -> tuple[str, str]:
     return "application", "octet-stream"
 
 
-def _safe_error(exc: Exception, *, secrets: tuple[str | None, ...] = ()) -> str:
-    detail = str(exc)
-    for secret in secrets:
-        if secret:
-            detail = detail.replace(secret, "[REDACTED]")
-    detail = _header_text(detail, fallback="delivery failed", limit=2_048)
-    return f"{type(exc).__name__}: {detail}"[:1_024]
+def _failure(
+    message: str, *, category: str, exc: Exception | None = None
+) -> _EmailSendFailure:
+    return _EmailSendFailure(
+        message,
+        category=category,
+        error_type=type(exc).__name__ if exc is not None else "ConfigurationError",
+    )
+
+
+def _auth_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if type(value) is not str or _contains_header_control(value):
+        raise _failure(_INCOMPLETE_AUTH, category="configuration")
+    return value.strip()
 
 
 def _send_email(
@@ -131,38 +154,70 @@ def _send_email(
     attachment: bytes,
     filename: str,
 ) -> None:
-    settings = get_settings()
-    password: str | None = None
+    try:
+        settings = get_settings()
+    except Exception as exc:
+        raise _failure(_MISSING_SMTP, category="configuration", exc=exc) from None
     try:
         host = _smtp_host(settings.smtp_host)
         sender = _email_address(settings.smtp_from, name="SMTP_FROM")
-        username = (settings.smtp_username or "").strip()
-        vault_ref = (settings.smtp_password_vault_ref or "").strip()
-        if username and vault_ref:
-            password = get_vault().resolve(vault_ref)
+    except (AttributeError, ValueError) as exc:
+        raise _failure(_MISSING_SMTP, category="configuration", exc=exc) from None
+    if not host:
+        raise _failure(_MISSING_SMTP, category="configuration")
+    if getattr(settings, "smtp_use_tls", None) is not True:
+        raise _failure(_TLS_REQUIRED, category="configuration")
 
+    username = _auth_value(getattr(settings, "smtp_username", None))
+    vault_ref = _auth_value(getattr(settings, "smtp_password_vault_ref", None))
+    if bool(username) != bool(vault_ref):
+        raise _failure(_INCOMPLETE_AUTH, category="configuration")
+
+    try:
+        payload = gzip.decompress(attachment)
+        maintype, subtype = _attachment_type(filename)
         message = EmailMessage()
         message["From"] = sender
         # Envelope recipients are explicit and never copied into visible headers.
         message["To"] = sender
         message["Subject"] = subject
         message.set_content(body)
-        maintype, subtype = _attachment_type(filename)
         message.add_attachment(
-            gzip.decompress(attachment),
+            payload,
             maintype=maintype,
             subtype=subtype,
             filename=filename,
         )
-
-        with smtplib.SMTP(host, settings.smtp_port, timeout=30) as server:
-            if settings.smtp_use_tls:
-                server.starttls(context=ssl.create_default_context())
-            if username and vault_ref:
-                server.login(username, password)
-            server.send_message(message, from_addr=sender, to_addrs=recipients)
     except Exception as exc:
-        raise _EmailSendFailure(_safe_error(exc, secrets=(password,))) from None
+        raise _failure(_ATTACHMENT_FAILED, category="attachment", exc=exc) from None
+
+    password: str | None = None
+    if username:
+        try:
+            password = get_vault().resolve(vault_ref)
+        except Exception as exc:
+            raise _failure(_VAULT_FAILED, category="vault", exc=exc) from None
+
+    phase = "connect"
+    try:
+        with smtplib.SMTP(host, settings.smtp_port, timeout=30) as server:
+            phase = "tls"
+            server.starttls(context=ssl.create_default_context())
+            if username:
+                phase = "auth"
+                server.login(username, password)
+            phase = "delivery"
+            server.send_message(message, from_addr=sender, to_addrs=recipients)
+    except smtplib.SMTPRecipientsRefused as exc:
+        raise _failure(_RECIPIENTS_REJECTED, category="recipients", exc=exc) from None
+    except Exception as exc:
+        if phase == "connect":
+            raise _failure(_CONNECT_FAILED, category="connect", exc=exc) from None
+        if phase == "tls":
+            raise _failure(_TLS_FAILED, category="tls", exc=exc) from None
+        if phase == "auth":
+            raise _failure(_AUTH_FAILED, category="auth", exc=exc) from None
+        raise _failure(_DELIVERY_FAILED, category="delivery", exc=exc) from None
 
 
 def deliver_report(
@@ -193,7 +248,16 @@ def deliver_report(
         return _INVALID_RECIPIENTS
     if not recipients:
         return None
-    if not smtp_configured():
+    try:
+        configured = smtp_configured()
+    except Exception as exc:
+        log.warning(
+            "report.email_failed",
+            category="configuration",
+            error_type=type(exc).__name__,
+        )
+        return _MISSING_SMTP
+    if not configured:
         return _MISSING_SMTP
 
     try:
@@ -212,8 +276,16 @@ def deliver_report(
         return None
     except _EmailSendFailure as exc:
         error = str(exc)[:1_024]
-        log.warning("report.email_failed", error_type="email_send_failure")
+        log.warning(
+            "report.email_failed",
+            category=exc.category,
+            error_type=exc.error_type,
+        )
         return error
     except Exception as exc:
-        log.warning("report.email_failed", error_type=type(exc).__name__)
-        return f"{type(exc).__name__}: email delivery failed"[:1_024]
+        log.warning(
+            "report.email_failed",
+            category="unexpected",
+            error_type=type(exc).__name__,
+        )
+        return _DELIVERY_FAILED
