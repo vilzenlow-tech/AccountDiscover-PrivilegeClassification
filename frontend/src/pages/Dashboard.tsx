@@ -80,24 +80,40 @@ export default function Dashboard() {
   ]
   const connectorRows: Array<Connector | ConnectorAgent> = [...agents, ...connectors].slice(0, 8)
   const lifecycleCoverage = lifecycle.data?.coverage
-  const lifecycleReady = Boolean(lifecycle.data && lifecycleCoverage)
-  const lifecycleFailure = lifecycle.error
-    ? `Lifecycle metrics unavailable · ${apiErrorMessage(lifecycle.error)}`
-    : 'Lifecycle metrics unavailable · current freshness was not returned.'
-  const lifecycleUnavailableDetail = lifecycle.isLoading
-    ? 'Lifecycle metrics and current freshness are loading.'
-    : lifecycleFailure
-  const freshnessDetail = lifecycleCoverage
-    ? `Current freshness ${lifecycleCoverage.coverage_pct}% · ${lifecycleCoverage.assets_stale} assets stale`
+  const lifecycleFailed = Boolean(lifecycle.isError || lifecycle.error)
+  const lifecycleLoading = !lifecycleFailed && Boolean(lifecycle.isLoading)
+  const lifecycleRefreshing = !lifecycleFailed && !lifecycleLoading && Boolean(lifecycle.isFetching)
+  const lifecycleMissingCoverage = !lifecycleFailed && !lifecycleLoading && !lifecycleRefreshing
+    && Boolean(!lifecycle.data || !lifecycleCoverage)
+  const lifecycleEmptyEstate = !lifecycleFailed && !lifecycleLoading && !lifecycleRefreshing
+    && !lifecycleMissingCoverage && lifecycleCoverage!.assets_total === 0
+  const lifecycleReady = !lifecycleFailed && !lifecycleLoading && !lifecycleRefreshing
+    && !lifecycleMissingCoverage && !lifecycleEmptyEstate
+  const lifecycleUnavailableDetail = lifecycleFailed
+    ? `Lifecycle metrics unavailable · ${lifecycle.error ? apiErrorMessage(lifecycle.error) : 'Current refresh failed.'}`
+    : lifecycleLoading
+      ? 'Lifecycle metrics and current freshness are loading.'
+      : lifecycleRefreshing
+        ? 'Lifecycle metrics are refreshing; values are withheld until current freshness is confirmed.'
+        : lifecycleEmptyEstate
+          ? 'No eligible assets are available for current freshness assessment.'
+          : 'Lifecycle metrics unavailable · current freshness was not returned.'
+  const freshnessDetail = lifecycleReady
+    ? `Current freshness ${lifecycleCoverage!.coverage_pct}% · ${lifecycleCoverage!.assets_stale} assets stale`
     : lifecycleUnavailableDetail
-  const lifecycleUnavailableTone = lifecycle.error || lifecycle.isError ? 'red' : 'amber'
+  const lifecycleUnavailableTone = lifecycleFailed ? 'red' : 'amber'
+  const coverageIsFullyFresh = lifecycleReady
+    && lifecycleCoverage!.coverage_pct === 100
+    && lifecycleCoverage!.assets_stale === 0
+    && lifecycleCoverage!.assets_never_scanned === 0
+    && lifecycleCoverage!.assets_in_sla === lifecycleCoverage!.assets_total
   const pendingTone = !lifecycleReady
     ? lifecycleUnavailableTone
     : lifecycle.data!.totals.pending_privileged > 0
       ? 'red'
-      : lifecycleCoverage!.assets_stale > 0
-        ? 'amber'
-        : 'green'
+      : coverageIsFullyFresh
+        ? 'green'
+        : 'amber'
 
   return (
     <PageFrame eyebrow="Operations command center" title="Identity Control Overview" subtitle="Real-time account, privilege, and discovery posture across all onboarded platforms.">

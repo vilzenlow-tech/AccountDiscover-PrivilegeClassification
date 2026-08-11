@@ -92,6 +92,10 @@ function valueTone(tileElement: HTMLElement): string {
   return tileElement.querySelector<HTMLElement>('.text-2xl')?.className ?? ''
 }
 
+function tileValue(tileElement: HTMLElement): string {
+  return tileElement.querySelector<HTMLElement>('.text-2xl')?.textContent?.trim() ?? ''
+}
+
 beforeEach(() => {
   mocks.lifecycleArgs = []
   mocks.lifecycle = { data: lifecycleMetrics(), isLoading: false, isError: false }
@@ -158,6 +162,77 @@ describe('dashboard lifecycle metrics', () => {
     expect(created.textContent).toContain('Lifecycle metrics unavailable · Lifecycle service unavailable')
     expect(valueTone(pending)).toContain('text-red-700')
     expect(valueTone(created)).toContain('text-red-700')
+  })
+
+  it('fails closed when a refetch errors while cached lifecycle data is present', () => {
+    mocks.lifecycle = {
+      data: lifecycleMetrics({ pending_privileged: 0 }),
+      isLoading: false,
+      isFetching: false,
+      isError: true,
+      error: { status: 503, data: { detail: 'Current lifecycle refresh failed' } },
+    }
+
+    const root = renderDashboard()
+    const pending = tile(root, 'Pending PID reviews')
+    const created = tile(root, 'New accounts (30d)')
+
+    expect(tileValue(pending)).toBe('—')
+    expect(tileValue(created)).toBe('—')
+    expect(pending.textContent).toContain('Lifecycle metrics unavailable · Current lifecycle refresh failed')
+    expect(created.textContent).toContain('Lifecycle metrics unavailable · Current lifecycle refresh failed')
+    expect(valueTone(pending)).toContain('text-red-700')
+    expect(valueTone(created)).toContain('text-red-700')
+    expect(pending.textContent).not.toContain('Current freshness 100%')
+  })
+
+  it('withholds cached lifecycle values while the current freshness snapshot is refreshing', () => {
+    mocks.lifecycle = {
+      data: lifecycleMetrics({ pending_privileged: 0 }),
+      isLoading: false,
+      isFetching: true,
+      isError: false,
+    }
+
+    const root = renderDashboard()
+    const pending = tile(root, 'Pending PID reviews')
+    const created = tile(root, 'New accounts (30d)')
+
+    expect(tileValue(pending)).toBe('—')
+    expect(tileValue(created)).toBe('—')
+    expect(pending.textContent).toContain('Lifecycle metrics are refreshing; values are withheld until current freshness is confirmed.')
+    expect(created.textContent).toContain('Lifecycle metrics are refreshing; values are withheld until current freshness is confirmed.')
+    expect(valueTone(pending)).toContain('text-amber-700')
+    expect(valueTone(created)).toContain('text-amber-700')
+  })
+
+  it('does not treat an empty eligible estate as evidence of green zero counts', () => {
+    const emptyEstate = lifecycleMetrics({
+      created: 0,
+      created_privileged: 0,
+      created_normal: 0,
+      pending: 0,
+      pending_privileged: 0,
+    })
+    emptyEstate.coverage = {
+      ...emptyEstate.coverage,
+      assets_total: 0,
+      assets_in_sla: 0,
+      assets_stale: 0,
+      coverage_pct: 0,
+    }
+    mocks.lifecycle = { data: emptyEstate, isLoading: false, isFetching: false, isError: false }
+
+    const root = renderDashboard()
+    const pending = tile(root, 'Pending PID reviews')
+    const created = tile(root, 'New accounts (30d)')
+
+    expect(tileValue(pending)).toBe('—')
+    expect(tileValue(created)).toBe('—')
+    expect(pending.textContent).toContain('No eligible assets are available for current freshness assessment.')
+    expect(created.textContent).toContain('No eligible assets are available for current freshness assessment.')
+    expect(valueTone(pending)).toContain('text-amber-700')
+    expect(valueTone(created)).toContain('text-amber-700')
   })
 
   it('does not present counts or green assurance when coverage is omitted', () => {
