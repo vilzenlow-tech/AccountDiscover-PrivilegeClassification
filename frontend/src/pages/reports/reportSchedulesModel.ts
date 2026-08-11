@@ -26,6 +26,19 @@ export type ReportScheduleForm = {
 
 export type ReportScheduleFormErrors = Partial<Record<'name' | 'customCron', string>>
 
+export function hasReportScheduleFormErrors(errors: ReportScheduleFormErrors): boolean {
+  return Object.values(errors).some(Boolean)
+}
+
+export function clearReportScheduleFormError(
+  errors: ReportScheduleFormErrors,
+  field: keyof ReportScheduleForm,
+): ReportScheduleFormErrors {
+  const remaining = { ...errors }
+  if (field === 'name' || field === 'customCron') delete remaining[field]
+  return remaining
+}
+
 export const INITIAL_REPORT_SCHEDULE_FORM: ReportScheduleForm = {
   name: '',
   cadence: '0 7 * * *',

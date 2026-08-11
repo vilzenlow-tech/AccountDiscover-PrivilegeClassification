@@ -5,11 +5,13 @@ import {
   INITIAL_REPORT_SCHEDULE_FORM,
   REPORT_CADENCES,
   buildReportScheduleCreate,
+  clearReportScheduleFormError,
   coverageSummary,
   createReportMutationController,
   deliveryPresentation,
   formatGmt8,
   generationPresentation,
+  hasReportScheduleFormErrors,
   reportRunsPageLabel,
 } from './reportSchedulesModel'
 
@@ -70,6 +72,18 @@ describe('report schedule model', () => {
       cron: '15 9 * * 1-5',
       parameters: { only_privileged: false },
     })
+  })
+
+  it('deletes only the corrected error key and ignores empty messages defensively', () => {
+    const remaining = clearReportScheduleFormError({
+      name: 'Enter a schedule name.',
+      customCron: 'Enter a five-field cron expression.',
+    }, 'name')
+
+    expect(remaining).toEqual({ customCron: 'Enter a five-field cron expression.' })
+    expect(Object.keys(remaining)).toEqual(['customCron'])
+    expect(hasReportScheduleFormErrors(remaining)).toBe(true)
+    expect(hasReportScheduleFormErrors({ name: undefined })).toBe(false)
   })
 
   it.each([

@@ -122,6 +122,22 @@ async function setInput(id: string, value: string) {
   })
 }
 
+async function typeInput(id: string, value: string) {
+  const element = input(id)
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  element.focus()
+  for (const character of value) {
+    await act(async () => {
+      setter?.call(element, `${element.value}${character}`)
+      element.dispatchEvent(new InputEvent('input', {
+        bubbles: true,
+        data: character,
+        inputType: 'insertText',
+      }))
+    })
+  }
+}
+
 async function setSelect(id: string, value: string) {
   const element = container.querySelector<HTMLSelectElement>(`#${id}`)
   if (!element) throw new Error(`Select not found: ${id}`)
@@ -160,6 +176,54 @@ afterEach(async () => {
 })
 
 describe('ReportSchedules mutations', () => {
+  it('keeps key-by-key correction focus while deleting only resolved validation errors', async () => {
+    await mount()
+    await typeInput('report-schedule-name', 'D')
+
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).toBe(input('report-schedule-name'))
+
+    await setInput('report-schedule-name', '')
+    await setSelect('report-schedule-cadence', 'custom')
+    await submitForm()
+    const summary = container.querySelector<HTMLElement>('[role="alert"]')
+    expect(summary).not.toBeNull()
+    expect(document.activeElement).toBe(summary)
+    expect(container.querySelector('#report-schedule-name-error')).not.toBeNull()
+    expect(container.querySelector('#report-schedule-cron-error')).not.toBeNull()
+
+    await typeInput('report-schedule-name', 'D')
+    expect(container.querySelector('#report-schedule-name-error')).toBeNull()
+    expect(container.querySelector('#report-schedule-cron-error')).not.toBeNull()
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+    expect(document.activeElement).toBe(input('report-schedule-name'))
+
+    await typeInput('report-schedule-cron', '0')
+    expect(container.querySelector('#report-schedule-cron-error')).toBeNull()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).toBe(input('report-schedule-cron'))
+  })
+
+  it('clears the hidden custom-cron error when cadence changes to a preset', async () => {
+    await mount()
+    await setInput('report-schedule-name', 'Preset after correction')
+    await setSelect('report-schedule-cadence', 'custom')
+    await submitForm()
+
+    expect(container.querySelector('#report-schedule-cron-error')).not.toBeNull()
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+    const cadence = container.querySelector<HTMLSelectElement>('#report-schedule-cadence')
+    expect(cadence).not.toBeNull()
+    cadence!.focus()
+
+    await setSelect('report-schedule-cadence', '0 7 * * *')
+
+    expect(container.querySelector('#report-schedule-cron')).toBeNull()
+    expect(container.querySelector('#report-schedule-cron-error')).toBeNull()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).toBe(cadence)
+  })
+
   it('focuses local validation then submits the exact custom create payload', async () => {
     await mount()
     await submitForm()

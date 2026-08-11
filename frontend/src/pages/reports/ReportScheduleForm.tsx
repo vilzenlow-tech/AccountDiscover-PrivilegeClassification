@@ -24,7 +24,7 @@ export default function ReportScheduleForm({
   onChange: <K extends keyof FormState>(field: K, value: FormState[K]) => void
   onSubmit: () => void
 }) {
-  const errorCount = Object.keys(errors).length
+  const errorCount = Object.values(errors).filter(Boolean).length
   return (
     <form
       noValidate

@@ -28,7 +28,9 @@ import {
   REPORT_RUN_PAGE_LIMIT,
   REPORT_SCHEDULE_PAGE_LIMIT,
   buildReportScheduleCreate,
+  clearReportScheduleFormError,
   createReportMutationController,
+  hasReportScheduleFormErrors,
   type ReportMutationFailure,
   type ReportOperation,
   type ReportScheduleForm as FormState,
@@ -72,6 +74,8 @@ export default function ReportSchedules() {
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   const [restoreFocusId, setRestoreFocusId] = useState<string | null>(null)
   const validationSummaryRef = useRef<HTMLDivElement | null>(null)
+  const validationFocusRequest = useRef(0)
+  const handledValidationFocusRequest = useRef(0)
   const failureRef = useRef<HTMLDivElement | null>(null)
   const successRef = useRef<HTMLDivElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
@@ -117,9 +121,12 @@ export default function ReportSchedules() {
     || downloadState.isLoading
 
   useEffect(() => {
-    if (Object.keys(formErrors).length) {
-      validationSummaryRef.current?.focus()
-      return
+    if (validationFocusRequest.current !== handledValidationFocusRequest.current) {
+      handledValidationFocusRequest.current = validationFocusRequest.current
+      if (hasReportScheduleFormErrors(formErrors)) {
+        validationSummaryRef.current?.focus()
+        return
+      }
     }
     if (failure?.operation.kind === 'delete' && restoreFocusId) {
       deleteTriggerRegions.current.get(restoreFocusId)?.querySelector<HTMLButtonElement>('button')?.focus()
@@ -176,7 +183,12 @@ export default function ReportSchedules() {
   const changeForm = <K extends keyof FormState>(field: K, value: FormState[K]) => {
     clearMutationFeedback()
     setConfirmingDeleteId(null)
-    setFormErrors((current) => ({ ...current, [field]: undefined }))
+    setFormErrors((current) => {
+      const remaining = clearReportScheduleFormError(current, field)
+      return field === 'cadence' && value !== 'custom'
+        ? clearReportScheduleFormError(remaining, 'customCron')
+        : remaining
+    })
     setForm((current) => ({ ...current, [field]: value }))
   }
 
@@ -185,7 +197,11 @@ export default function ReportSchedules() {
     setConfirmingDeleteId(null)
     const result = buildReportScheduleCreate(form)
     setFormErrors(result.errors)
-    if (!result.payload || busy) return
+    if (!result.payload) {
+      validationFocusRequest.current += 1
+      return
+    }
+    if (busy) return
     void controller.execute(
       { kind: 'create', name: result.payload.name },
       () => createSchedule(result.payload!).unwrap(),
