@@ -33,6 +33,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Assurance',
     items: [
       { to: '/reports', label: 'Reports / Exports' },
+      { to: '/report-schedules', label: 'Scheduled Reports', permission: 'reports:view' },
       { to: '/audit', label: 'Audit Logs' },
       { to: '/users', label: 'User Management', permission: 'user:manage' },
       { to: '/settings', label: 'Settings' },

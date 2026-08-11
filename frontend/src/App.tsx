@@ -25,6 +25,7 @@ import { useAppDispatch, useAppSelector } from './store/hooks'
 
 const LifecycleEvents = lazy(() => import('./pages/lifecycle/LifecycleEvents'))
 const ExpectedAccounts = lazy(() => import('./pages/lifecycle/ExpectedAccounts'))
+const ReportSchedules = lazy(() => import('./pages/reports/ReportSchedules'))
 
 export default function App() {
   return (
@@ -76,6 +77,11 @@ export function ConsoleRoutes() {
       <Route path="expected-accounts" element={(
         <Suspense fallback={<LoadingPanel label="Loading expected accounts…" />}>
           <ExpectedAccounts />
+        </Suspense>
+      )} />
+      <Route path="report-schedules" element={(
+        <Suspense fallback={<LoadingPanel label="Loading scheduled reports…" />}>
+          <ReportSchedules />
         </Suspense>
       )} />
       <Route path="findings" element={<FindingsList />} />

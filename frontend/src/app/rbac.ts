@@ -22,19 +22,27 @@ export type Permission =
   | 'expected_accounts:view'
   | 'expected_accounts:create'
   | 'expected_accounts:manage'
+  | 'reports:view'
+  | 'reports:manage'
+  | 'reports:admin'
 
 const ROLE_PERMISSIONS: Record<string, Permission[]> = {
   admin: [
     'scan:launch', 'scan:manage', 'export:run', 'connector:manage', 'connector:admin', 'credential:manage',
     'tag:manage', 'settings:manage', 'user:manage', 'findings:view', 'findings:review', 'policy:review', 'policy:manage', 'audit:view', 'lifecycle:dispose',
     'expected_accounts:view', 'expected_accounts:create', 'expected_accounts:manage',
+    'reports:view', 'reports:manage', 'reports:admin',
   ],
   security_analyst: [
     'scan:launch', 'scan:manage', 'export:run', 'connector:manage', 'credential:manage',
     'tag:manage', 'findings:view', 'findings:review', 'policy:review', 'policy:manage', 'lifecycle:dispose',
     'expected_accounts:view', 'expected_accounts:create',
+    'reports:view', 'reports:manage',
   ],
-  auditor: ['export:run', 'findings:view', 'policy:review', 'audit:view', 'expected_accounts:view'],
+  auditor: [
+    'export:run', 'findings:view', 'policy:review', 'audit:view',
+    'expected_accounts:view', 'reports:view',
+  ],
   viewer: [],
 }
 

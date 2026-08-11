@@ -54,6 +54,19 @@ describe('lifecycle navigation permissions', () => {
   })
 })
 
+describe('scheduled-report navigation permissions', () => {
+  it.each(['admin', 'security_analyst', 'auditor'])(
+    'shows Scheduled Reports to %s users with view permission',
+    (role) => {
+      expect(links(navigationFor(role))['Scheduled Reports']).toBe('/report-schedules')
+    },
+  )
+
+  it.each(['operator', 'viewer'])('hides Scheduled Reports from %s users', (role) => {
+    expect(links(navigationFor(role))).not.toHaveProperty('Scheduled Reports')
+  })
+})
+
 describe('current navigation matching', () => {
   it.each([
     ['/lifecycle', '/lifecycle', true],

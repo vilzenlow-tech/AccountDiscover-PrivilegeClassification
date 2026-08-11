@@ -10,6 +10,9 @@ vi.mock('./pages/lifecycle/LifecycleEvents', () => ({
 vi.mock('./pages/lifecycle/ExpectedAccounts', () => ({
   default: () => createElement('h1', null, 'Expected accounts route leaf'),
 }))
+vi.mock('./pages/reports/ReportSchedules', () => ({
+  default: () => createElement('h1', null, 'Scheduled reports route leaf'),
+}))
 
 import { ConsoleRoutes } from './App'
 
@@ -46,10 +49,11 @@ afterEach(async () => {
   container = undefined
 })
 
-describe('console lifecycle routes', () => {
+describe('lazy console routes', () => {
   it.each([
     ['/lifecycle', 'Loading account lifecycle…', 'Lifecycle route leaf'],
     ['/expected-accounts', 'Loading expected accounts…', 'Expected accounts route leaf'],
+    ['/report-schedules', 'Loading scheduled reports…', 'Scheduled reports route leaf'],
   ])('loads the page chunk at %s behind a route fallback', async (path, fallback, expected) => {
     mountRoute(path)
 
