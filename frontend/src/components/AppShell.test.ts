@@ -10,6 +10,7 @@ vi.mock('../api/apiSlice', () => ({
 }))
 
 import { AppShell } from './AppShell'
+import { navItemMatchesPath } from './navMatching'
 
 function navigationFor(role: string): HTMLElement {
   const markup = renderToStaticMarkup(
@@ -50,5 +51,18 @@ describe('lifecycle navigation permissions', () => {
 
   it('hides Expected Accounts from viewers', () => {
     expect(links(navigationFor('viewer'))).not.toHaveProperty('Expected Accounts')
+  })
+})
+
+describe('current navigation matching', () => {
+  it.each([
+    ['/lifecycle', '/lifecycle', true],
+    ['/lifecycle', '/lifecycle/events/event-1', true],
+    ['/lifecycle', '/lifecycle-foo', false],
+    ['/expected-accounts', '/expected-accounts-old', false],
+    ['/', '/', true],
+    ['/', '/lifecycle', false],
+  ])('matches nav target %s against %s as %s', (target, pathname, expected) => {
+    expect(navItemMatchesPath(target, pathname)).toBe(expected)
   })
 })

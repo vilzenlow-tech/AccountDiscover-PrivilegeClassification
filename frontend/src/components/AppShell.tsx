@@ -2,6 +2,7 @@ import type React from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useGetAppStatusQuery, useGetDashboardMetricsQuery } from '../api/apiSlice'
 import { permissionsForRoles, type Permission } from '../app/rbac'
+import { navItemMatchesPath } from './navMatching'
 import { cx } from './ui'
 
 export type NavItem = { to: string; label: string; permission?: Permission }
@@ -91,9 +92,8 @@ export function AppShell({
     ...group,
     items: group.items.filter((item) => !item.permission || permissions.has(item.permission)),
   })).filter((group) => group.items.length)
-  const current = NAV_GROUPS.flatMap((g) => g.items).find((i) =>
-    i.to === '/' ? location.pathname === '/' : location.pathname.startsWith(i.to),
-  )
+  const current = NAV_GROUPS.flatMap((g) => g.items)
+    .find((item) => navItemMatchesPath(item.to, location.pathname))
 
   return (
     <div className="min-h-screen bg-[#eef2f6] text-slate-950">

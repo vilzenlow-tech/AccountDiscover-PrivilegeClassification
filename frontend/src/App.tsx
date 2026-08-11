@@ -1,7 +1,7 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppShell } from './components/AppShell'
-import { PageFrame, UnavailableState } from './components/ui'
+import { LoadingPanel, PageFrame, UnavailableState } from './components/ui'
 import Dashboard from './pages/Dashboard'
 import AssetsList from './pages/AssetsList'
 import AssetDetail from './pages/assets/AssetDetail'
@@ -19,11 +19,12 @@ import Reports from './pages/reports/Reports'
 import AuditLogs from './pages/audit/AuditLogs'
 import Settings from './pages/settings/Settings'
 import UserManagement from './pages/users/UserManagement'
-import LifecycleEvents from './pages/lifecycle/LifecycleEvents'
-import ExpectedAccounts from './pages/lifecycle/ExpectedAccounts'
 import { ChangePasswordPage, LoginPage } from './pages/Auth'
 import { fetchMe, logout, selectAuth } from './store/authSlice'
 import { useAppDispatch, useAppSelector } from './store/hooks'
+
+const LifecycleEvents = lazy(() => import('./pages/lifecycle/LifecycleEvents'))
+const ExpectedAccounts = lazy(() => import('./pages/lifecycle/ExpectedAccounts'))
 
 export default function App() {
   return (
@@ -67,8 +68,16 @@ export function ConsoleRoutes() {
       <Route path="scans/:id" element={<ScanDetail />} />
       <Route path="accounts" element={<AccountsList />} />
       <Route path="accounts/:id" element={<AccountDetail />} />
-      <Route path="lifecycle" element={<LifecycleEvents />} />
-      <Route path="expected-accounts" element={<ExpectedAccounts />} />
+      <Route path="lifecycle" element={(
+        <Suspense fallback={<LoadingPanel label="Loading account lifecycle…" />}>
+          <LifecycleEvents />
+        </Suspense>
+      )} />
+      <Route path="expected-accounts" element={(
+        <Suspense fallback={<LoadingPanel label="Loading expected accounts…" />}>
+          <ExpectedAccounts />
+        </Suspense>
+      )} />
       <Route path="findings" element={<FindingsList />} />
       <Route path="password-policy" element={<PasswordPolicy />} />
       <Route path="connectors" element={<ConnectorsAgents />} />

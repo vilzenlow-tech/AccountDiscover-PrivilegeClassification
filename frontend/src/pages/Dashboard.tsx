@@ -41,7 +41,10 @@ function classMeta(classification: string) {
 export default function Dashboard() {
   const navigate = useNavigate()
   const { data, isLoading, isError, error, refetch } = useGetDashboardMetricsQuery()
-  const lifecycle = useGetLifecycleMetricsQuery({ window_days: 30 })
+  const lifecycle = useGetLifecycleMetricsQuery(
+    { window_days: 30 },
+    { refetchOnMountOrArgChange: true },
+  )
   const scansQ = useGetScansQuery({ limit: 8 })
   const connectorsQ = useGetConnectorsQuery()
   const agentsQ = useGetConnectorAgentsQuery()

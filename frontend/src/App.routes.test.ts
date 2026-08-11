@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./pages/lifecycle/LifecycleEvents', () => ({
   default: () => createElement('h1', null, 'Lifecycle route leaf'),
@@ -13,24 +13,52 @@ vi.mock('./pages/lifecycle/ExpectedAccounts', () => ({
 
 import { ConsoleRoutes } from './App'
 
-function renderRoute(path: string): string {
-  return renderToStaticMarkup(
-    createElement(
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root | undefined
+let container: HTMLDivElement | undefined
+
+function mountRoute(path: string) {
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  act(() => {
+    root!.render(createElement(
       MemoryRouter,
       { initialEntries: [path] },
       createElement(ConsoleRoutes),
-    ),
-  )
+    ))
+  })
 }
+
+async function waitForText(expected: string) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (container?.textContent?.includes(expected)) return
+    await act(async () => { await Promise.resolve() })
+  }
+  throw new Error(`Timed out waiting for route text: ${expected}`)
+}
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount())
+  container?.remove()
+  root = undefined
+  container = undefined
+})
 
 describe('console lifecycle routes', () => {
   it.each([
-    ['/lifecycle', 'Lifecycle route leaf'],
-    ['/expected-accounts', 'Expected accounts route leaf'],
-  ])('renders the registered page at %s', (path, expected) => {
-    const markup = renderRoute(path)
+    ['/lifecycle', 'Loading account lifecycle…', 'Lifecycle route leaf'],
+    ['/expected-accounts', 'Loading expected accounts…', 'Expected accounts route leaf'],
+  ])('loads the page chunk at %s behind a route fallback', async (path, fallback, expected) => {
+    mountRoute(path)
 
-    expect(markup).toContain(expected)
-    expect(markup).not.toContain('This route does not exist')
+    expect(container?.textContent).toContain(fallback)
+    expect(container?.textContent).not.toContain(expected)
+
+    await waitForText(expected)
+
+    expect(container?.textContent).toContain(expected)
+    expect(container?.textContent).not.toContain('This route does not exist')
   })
 })
