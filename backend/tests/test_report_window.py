@@ -12,6 +12,7 @@ import pytest
 from app.services.report_window import report_window
 
 NOW = datetime(2026, 8, 8, 6, 0, tzinfo=UTC)
+WINDOW_DAYS_ERROR = "window_days must be an integer between 0 and 365"
 
 
 def test_first_run_falls_back_to_window_days():
@@ -48,6 +49,18 @@ def test_window_days_is_ignored_once_a_success_anchor_exists():
     assert start == last_success
 
 
+@pytest.mark.parametrize("irrelevant_window_days", [-1, 366, 10**10, True, 7.0, "7"])
+def test_invalid_window_days_is_ignored_once_a_success_anchor_exists(
+    irrelevant_window_days,
+):
+    last_success = datetime(2026, 7, 29, 6, 0, tzinfo=UTC)
+
+    start, end = report_window(last_success, irrelevant_window_days, NOW)
+
+    assert start == last_success
+    assert end == NOW
+
+
 def test_future_anchor_is_clamped_to_now():
     future_success = datetime(2026, 8, 13, 6, 0, tzinfo=UTC)
 
@@ -62,6 +75,30 @@ def test_zero_window_days_produces_a_zero_length_range():
 
     assert start == NOW
     assert end == NOW
+
+
+def test_exact_maximum_window_days_is_accepted():
+    start, end = report_window(None, 365, NOW)
+
+    assert start == datetime(2025, 8, 8, 6, 0, tzinfo=UTC)
+    assert end == NOW
+
+
+def test_negative_first_run_window_days_is_rejected():
+    with pytest.raises(ValueError, match=f"^{WINDOW_DAYS_ERROR}$"):
+        report_window(None, -1, NOW)
+
+
+@pytest.mark.parametrize("window_days", [366, 10**10])
+def test_above_maximum_first_run_window_days_is_rejected(window_days):
+    with pytest.raises(ValueError, match=f"^{WINDOW_DAYS_ERROR}$"):
+        report_window(None, window_days, NOW)
+
+
+@pytest.mark.parametrize("window_days", [True, False, 7.0, "7", None])
+def test_non_integer_first_run_window_days_is_rejected(window_days):
+    with pytest.raises(ValueError, match=f"^{WINDOW_DAYS_ERROR}$"):
+        report_window(None, window_days, NOW)
 
 
 def test_aware_non_utc_inputs_are_normalized_to_utc():
