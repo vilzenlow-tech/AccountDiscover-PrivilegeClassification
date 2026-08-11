@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from 'react'
+
 import type { ReportNotification } from '../../api/reportTypes'
 import {
   ActionButton,
@@ -24,6 +26,15 @@ export default function ReportNotificationsPanel({
   onRetry: () => void
   onDownload: (runId: string, filename: string) => void
 }) {
+  const stateTargetRef = useRef<HTMLDivElement>(null)
+  const focusWasInsideRef = useRef(false)
+
+  useLayoutEffect(() => {
+    if ((refreshing || errorDetail) && focusWasInsideRef.current) {
+      stateTargetRef.current?.focus()
+    }
+  }, [errorDetail, refreshing])
+
   let content
   if (errorDetail) {
     content = <div className="p-4"><ErrorState detail={errorDetail} onRetry={onRetry} /></div>
@@ -64,12 +75,31 @@ export default function ReportNotificationsPanel({
       </ul>
     )
   }
+  const stateRole = errorDetail ? 'alert' : (refreshing || loading ? 'status' : undefined)
   return (
-    <DataPanel
-      title="Recent report notifications"
-      detail="Latest report-ready events, checked every 30 seconds."
+    <div
+      onFocusCapture={() => { focusWasInsideRef.current = true }}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          focusWasInsideRef.current = false
+        }
+      }}
     >
-      {content}
-    </DataPanel>
+      <DataPanel
+        title="Recent report notifications"
+        detail="Latest report-ready events, checked every 30 seconds."
+      >
+        <div
+          ref={stateTargetRef}
+          role={stateRole}
+          aria-live={errorDetail ? 'assertive' : (stateRole ? 'polite' : undefined)}
+          aria-atomic={stateRole ? true : undefined}
+          tabIndex={-1}
+          className="outline-none focus:ring-2 focus:ring-blue-300"
+        >
+          {content}
+        </div>
+      </DataPanel>
+    </div>
   )
 }

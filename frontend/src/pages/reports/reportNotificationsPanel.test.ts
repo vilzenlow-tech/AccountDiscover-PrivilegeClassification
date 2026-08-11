@@ -24,6 +24,10 @@ async function mount(overrides: Record<string, unknown> = {}) {
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
+  await renderPanel(overrides)
+}
+
+async function renderPanel(overrides: Record<string, unknown> = {}) {
   await act(async () => {
     root!.render(createElement(ReportNotificationsPanel, {
       notifications: [READY],
@@ -106,5 +110,42 @@ describe('ReportNotificationsPanel', () => {
     expect(container.textContent).not.toContain('Download daily.csv')
     await act(async () => button('Retry').click())
     expect(onRetry).toHaveBeenCalledOnce()
+  })
+
+  it('transfers focus from a removed Download action to the refresh status', async () => {
+    await mount()
+    button('Download daily.csv').focus()
+
+    await renderPanel({ refreshing: true })
+
+    const status = container.querySelector<HTMLElement>('[role="status"]')
+    expect(status?.textContent).toContain('Refreshing report notifications…')
+    expect(document.activeElement).toBe(status)
+    expect(container.textContent).not.toContain('Download daily.csv')
+  })
+
+  it('transfers focus from a removed Download action to an announced error', async () => {
+    await mount()
+    button('Download daily.csv').focus()
+
+    await renderPanel({ errorDetail: 'Notification polling failed' })
+
+    const alert = container.querySelector<HTMLElement>('[role="alert"]')
+    expect(alert?.textContent).toContain('Notification polling failed')
+    expect(document.activeElement).toBe(alert)
+    expect(container.textContent).not.toContain('Download daily.csv')
+  })
+
+  it('does not steal focus when refresh begins outside the panel', async () => {
+    const outside = document.createElement('button')
+    outside.textContent = 'Outside action'
+    document.body.append(outside)
+    await mount()
+    outside.focus()
+
+    await renderPanel({ refreshing: true })
+
+    expect(document.activeElement).toBe(outside)
+    outside.remove()
   })
 })
