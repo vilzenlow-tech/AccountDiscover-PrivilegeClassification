@@ -34,11 +34,15 @@ log = structlog.get_logger()
 
 _MAX_DOWNLOAD_BYTES = MAX_RAW_ARTIFACT_BYTES
 _DECOMPRESS_CHUNK_BYTES = 64 * 1024
+MAX_PAGE_OFFSET = 100_000
 
 Database = Annotated[Session, Depends(get_db)]
 ReportReader = Annotated[Principal, Depends(require_permissions("reports:read"))]
 ReportManager = Annotated[Principal, Depends(require_permissions("reports:manage"))]
-ReportDeleter = Annotated[Principal, Depends(require_permissions("reports:delete"))]
+ReportAdministrator = Annotated[
+    Principal,
+    Depends(require_permissions("reports:admin")),
+]
 ReportExporter = Annotated[
     Principal,
     Depends(require_permissions("reports:read", "reports:export")),
@@ -88,7 +92,7 @@ def list_schedules(
     db: Database,
     _: ReportReader,
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
 ):
     query = db.query(ReportSchedule)
     total = query.count()
@@ -149,7 +153,7 @@ def update_schedule(
     schedule_id: uuid.UUID,
     body: ReportScheduleUpdate,
     db: Database,
-    principal: ReportManager,
+    principal: ReportAdministrator,
 ):
     schedule = _schedule_or_404(db, schedule_id)
     was_enabled = schedule.enabled
@@ -180,7 +184,7 @@ def update_schedule(
 def delete_schedule(
     schedule_id: uuid.UUID,
     db: Database,
-    principal: ReportDeleter,
+    principal: ReportAdministrator,
 ) -> Response:
     schedule = _schedule_or_404(db, schedule_id)
     db.delete(schedule)
@@ -260,7 +264,7 @@ def list_runs(
     db: Database,
     _: ReportReader,
     limit: int = Query(default=25, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=MAX_PAGE_OFFSET),
 ):
     _schedule_or_404(db, schedule_id)
     query = db.query(ReportRun).filter(ReportRun.schedule_id == schedule_id)

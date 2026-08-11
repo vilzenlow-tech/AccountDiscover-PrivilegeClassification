@@ -51,7 +51,7 @@ def test_report_permissions_are_least_privilege():
         permission
         for permission in ROLE_PERMISSIONS["admin"]
         if permission.startswith("reports:")
-    } == {"reports:read", "reports:manage", "reports:delete", "reports:export"}
+    } == {"reports:read", "reports:manage", "reports:admin", "reports:export"}
     assert {
         permission
         for permission in ROLE_PERMISSIONS["security_analyst"]
@@ -88,7 +88,7 @@ def test_schedule_list_requires_auth_and_read_permission(
         ).status_code == 403
 
 
-def test_manage_and_delete_permission_matrix(
+def test_create_and_admin_mutation_permission_matrix(
     client,
     admin_token,
     analyst_token,
@@ -103,9 +103,19 @@ def test_manage_and_delete_permission_matrix(
 
     schedule_id = _create(client, admin_token, "Delete permission").json()["id"]
     for token in (analyst_token, auditor_token, operator_token, viewer_token):
+        assert client.patch(
+            f"/api/v1/report-schedules/{schedule_id}",
+            json={"description": "denied"},
+            headers=_auth(token),
+        ).status_code == 403
         assert client.delete(
             f"/api/v1/report-schedules/{schedule_id}", headers=_auth(token)
         ).status_code == 403
+    assert client.patch(
+        f"/api/v1/report-schedules/{schedule_id}",
+        json={"description": "admin update"},
+        headers=_auth(admin_token),
+    ).status_code == 200
     assert client.delete(
         f"/api/v1/report-schedules/{schedule_id}", headers=_auth(admin_token)
     ).status_code == 204
@@ -228,14 +238,14 @@ def test_duplicate_name_flush_race_is_conflict():
     assert database.rolled_back is True
 
 
-def test_patch_reuses_validation_and_controls_next_run(client, analyst_token):
-    created = _create(client, analyst_token, "Patch transitions")
+def test_patch_reuses_validation_and_controls_next_run(client, admin_token):
+    created = _create(client, admin_token, "Patch transitions")
     schedule_id = created.json()["id"]
 
     disabled = client.patch(
         f"/api/v1/report-schedules/{schedule_id}",
         json={"enabled": False},
-        headers=_auth(analyst_token),
+        headers=_auth(admin_token),
     )
     assert disabled.status_code == 200
     assert disabled.json()["next_run_at"] is None
@@ -243,7 +253,7 @@ def test_patch_reuses_validation_and_controls_next_run(client, analyst_token):
     enabled = client.patch(
         f"/api/v1/report-schedules/{schedule_id}",
         json={"enabled": True},
-        headers=_auth(analyst_token),
+        headers=_auth(admin_token),
     )
     assert enabled.status_code == 200
     assert datetime.fromisoformat(enabled.json()["next_run_at"]) > datetime.now(UTC)
@@ -256,7 +266,7 @@ def test_patch_reuses_validation_and_controls_next_run(client, analyst_token):
             "parameters": {"window_days": 0, "scope": "db"},
             "email_recipients": ["One@Example.com", "one@example.com"],
         },
-        headers=_auth(analyst_token),
+        headers=_auth(admin_token),
     )
     assert changed.status_code == 200, changed.text
     assert changed.json()["cron"] == "0 8 * * *"
@@ -264,7 +274,7 @@ def test_patch_reuses_validation_and_controls_next_run(client, analyst_token):
     assert client.patch(
         f"/api/v1/report-schedules/{schedule_id}",
         json={"parameters": {"window_days": False}},
-        headers=_auth(analyst_token),
+        headers=_auth(admin_token),
     ).status_code == 422
 
 
@@ -283,15 +293,15 @@ def test_patch_reuses_validation_and_controls_next_run(client, analyst_token):
         {"unknown": True},
     ],
 )
-def test_patch_rejects_invalid_public_input(client, analyst_token, change):
-    schedule_id = _create(client, analyst_token, f"Patch invalid {uuid.uuid4()}").json()[
+def test_patch_rejects_invalid_public_input(client, admin_token, change):
+    schedule_id = _create(client, admin_token, f"Patch invalid {uuid.uuid4()}").json()[
         "id"
     ]
 
     response = client.patch(
         f"/api/v1/report-schedules/{schedule_id}",
         json=change,
-        headers=_auth(analyst_token),
+        headers=_auth(admin_token),
     )
 
     assert response.status_code == 422

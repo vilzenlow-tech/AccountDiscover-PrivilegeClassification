@@ -10,15 +10,17 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
+    StrictStr,
     StringConstraints,
     field_validator,
     model_validator,
 )
 
-from app.models.enums import ReportType
+from app.models.enums import LifecycleEventType, ReportType
 from app.services.report_delivery import _normalize_recipients
 from app.services.reports import _validated_parameters
 from app.services.scheduler import next_run_for
@@ -27,6 +29,8 @@ _PUBLIC_PARAMETER_KEYS = frozenset(
     {"event_types", "only_privileged", "scope", "min_risk", "window_days"}
 )
 _WINDOW_DAYS_ERROR = "parameters.window_days must be an integer between 0 and 365"
+_MAX_EVENT_TYPES = len(LifecycleEventType)
+_MAX_RECIPIENTS = 50
 
 
 def _safe_text(value: str) -> str:
@@ -45,6 +49,16 @@ def _valid_cron(value: str) -> str:
     return value
 
 
+def _parameter_cardinality(value: Any) -> Any:
+    if type(value) is dict:
+        event_types = value.get("event_types")
+        if type(event_types) is list and len(event_types) > _MAX_EVENT_TYPES:
+            raise ValueError(
+                f"parameters.event_types must contain at most {_MAX_EVENT_TYPES} items"
+            )
+    return value
+
+
 def _public_parameters(value: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(value) - _PUBLIC_PARAMETER_KEYS)
     if unknown:
@@ -54,7 +68,23 @@ def _public_parameters(value: dict[str, Any]) -> dict[str, Any]:
         window_days = value["window_days"]
         if type(window_days) is not int or not 0 <= window_days <= 365:
             raise ValueError(_WINDOW_DAYS_ERROR)
-    return dict(value)
+    normalized = dict(value)
+    event_types = normalized.get("event_types")
+    if type(event_types) is list:
+        normalized["event_types"] = list(dict.fromkeys(event_types))
+    return normalized
+
+
+def _recipient_cardinality(value: Any) -> Any:
+    if type(value) is not list:
+        raise ValueError("email_recipients must be a list")
+    if len(value) > _MAX_RECIPIENTS:
+        raise ValueError(
+            f"email_recipients must contain at most {_MAX_RECIPIENTS} items"
+        )
+    if not all(type(recipient) is str for recipient in value):
+        raise ValueError("email_recipients must contain only strings")
+    return value
 
 
 def _recipients(value: list[str]) -> list[str]:
@@ -76,8 +106,16 @@ Cron = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=64),
     AfterValidator(_valid_cron),
 ]
-Parameters = Annotated[dict[str, Any], AfterValidator(_public_parameters)]
-Recipients = Annotated[list[str], AfterValidator(_recipients)]
+Parameters = Annotated[
+    dict[str, Any],
+    BeforeValidator(_parameter_cardinality),
+    AfterValidator(_public_parameters),
+]
+Recipients = Annotated[
+    list[StrictStr],
+    BeforeValidator(_recipient_cardinality),
+    AfterValidator(_recipients),
+]
 ReportFormat = Literal["csv", "xlsx"]
 RunStatus = Literal["pending", "running", "success", "failed"]
 DeliveryStatus = Literal[

@@ -90,7 +90,7 @@ Permission = Literal[
     "credentials:use",
     "reports:read",
     "reports:manage",
-    "reports:delete",
+    "reports:admin",
     "reports:export",
     "audit:read",
     "settings:manage",
@@ -105,7 +105,7 @@ ROLE_PERMISSIONS: dict[str, set[Permission]] = {
         "findings:read", "findings:review", "privileged_findings:read",
         "connectors:read", "connectors:manage", "credentials:read_metadata",
         "credentials:manage", "credentials:use", "reports:read",
-        "reports:manage", "reports:delete", "reports:export",
+        "reports:manage", "reports:admin", "reports:export",
         "audit:read", "settings:manage",
     },
     "security_analyst": {

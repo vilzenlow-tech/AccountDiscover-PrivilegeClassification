@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 
 import pytest
@@ -17,31 +18,27 @@ from app.models.report_schedule import ReportRun, ReportSchedule
 from app.models.user import Role, User
 from app.security import hash_password
 
-REPORT_API_DB_URL = "sqlite:///./test_report_api.db"
-_engine = create_engine(
-    REPORT_API_DB_URL,
-    connect_args={"check_same_thread": False},
-)
-ReportApiSession = sessionmaker(bind=_engine, autocommit=False, autoflush=False)
-
-
-@event.listens_for(_engine, "connect")
-def _enable_foreign_keys(dbapi_connection, _record) -> None:
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
-
-
-def _override_get_db() -> Iterator[Session]:
-    session = ReportApiSession()
-    try:
-        yield session
-    finally:
-        session.close()
-
 
 @pytest.fixture(scope="session", autouse=True)
-def report_api_tables():
-    Base.metadata.create_all(bind=_engine)
-    with ReportApiSession() as db:
+def report_api_database(tmp_path_factory):
+    database_dir = tmp_path_factory.mktemp(f"report-api-{os.getpid()}")
+    database_path = database_dir / f"report_api_{os.getpid()}.db"
+    engine = create_engine(
+        f"sqlite:///{database_path}",
+        connect_args={"check_same_thread": False},
+    )
+    report_api_session = sessionmaker(
+        bind=engine,
+        autocommit=False,
+        autoflush=False,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _record) -> None:
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(bind=engine)
+    with report_api_session() as db:
         users = []
         for role_name in (
             "admin",
@@ -63,15 +60,15 @@ def report_api_tables():
             )
         db.add_all(users)
         db.commit()
-    yield
-    Base.metadata.drop_all(bind=_engine)
-    _engine.dispose()
+    yield report_api_session
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
 
 
 @pytest.fixture(autouse=True)
-def clean_report_rows(report_api_tables):
+def clean_report_rows(report_api_database):
     yield
-    with ReportApiSession() as db:
+    with report_api_database() as db:
         db.query(ReportRun).delete()
         db.query(ReportSchedule).delete()
         db.query(AuditLog).filter(AuditLog.action.like("report_%")).delete(
@@ -81,12 +78,19 @@ def clean_report_rows(report_api_tables):
 
 
 @pytest.fixture
-def session_factory():
-    return ReportApiSession
+def session_factory(report_api_database):
+    return report_api_database
 
 
 @pytest.fixture
-def client(report_api_tables):
+def client(report_api_database):
+    def _override_get_db() -> Iterator[Session]:
+        session = report_api_database()
+        try:
+            yield session
+        finally:
+            session.close()
+
     previous = app.dependency_overrides.get(get_db)
     app.dependency_overrides[get_db] = _override_get_db
     try:
