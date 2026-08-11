@@ -5,22 +5,86 @@ import type {
   LifecycleScope,
 } from '../../api/types'
 
-export type LifecycleFilterState = {
+export const LIFECYCLE_PAGE_LIMIT = 100
+
+export type LifecyclePageState = {
   eventType: string
   scope: string
   disposition: string
   privilegedOnly: boolean
+  offset: number
 }
 
-export function lifecycleEventParams(filters: LifecycleFilterState): LifecycleEventFilters {
-  const params: LifecycleEventFilters = { limit: 100 }
-  if (filters.eventType) params.event_type = filters.eventType as LifecycleEventType
-  if (filters.scope) params.scope = filters.scope as LifecycleScope
-  if (filters.disposition) {
-    params.disposition = filters.disposition as LifecycleEventFilters['disposition']
+export const INITIAL_LIFECYCLE_PAGE_STATE: LifecyclePageState = {
+  eventType: '',
+  scope: '',
+  disposition: 'pending',
+  privilegedOnly: false,
+  offset: 0,
+}
+
+export type LifecyclePageAction =
+  | { type: 'set_event_type'; value: string }
+  | { type: 'set_scope'; value: string }
+  | { type: 'set_disposition'; value: string }
+  | { type: 'set_privileged_only'; value: boolean }
+  | { type: 'previous_page' }
+  | { type: 'next_page'; total: number }
+
+export function lifecyclePageReducer(
+  state: LifecyclePageState,
+  action: LifecyclePageAction,
+): LifecyclePageState {
+  switch (action.type) {
+    case 'set_event_type':
+      return { ...state, eventType: action.value, offset: 0 }
+    case 'set_scope':
+      return { ...state, scope: action.value, offset: 0 }
+    case 'set_disposition':
+      return { ...state, disposition: action.value, offset: 0 }
+    case 'set_privileged_only':
+      return { ...state, privilegedOnly: action.value, offset: 0 }
+    case 'previous_page':
+      return { ...state, offset: Math.max(0, state.offset - LIFECYCLE_PAGE_LIMIT) }
+    case 'next_page':
+      return state.offset + LIFECYCLE_PAGE_LIMIT < action.total
+        ? { ...state, offset: state.offset + LIFECYCLE_PAGE_LIMIT }
+        : state
   }
-  if (filters.privilegedOnly) params.is_privileged = true
+}
+
+type PageDispatch = (action: LifecyclePageAction) => void
+
+export function createLifecyclePageHandlers(
+  dispatch: PageDispatch,
+  refreshers: { metrics: () => void; events: () => void },
+) {
+  return {
+    setEventType: (value: string) => dispatch({ type: 'set_event_type', value }),
+    setScope: (value: string) => dispatch({ type: 'set_scope', value }),
+    setDisposition: (value: string) => dispatch({ type: 'set_disposition', value }),
+    setPrivilegedOnly: (value: boolean) => dispatch({ type: 'set_privileged_only', value }),
+    previousPage: () => dispatch({ type: 'previous_page' }),
+    nextPage: (total: number) => dispatch({ type: 'next_page', total }),
+    refresh: () => {
+      refreshers.metrics()
+      refreshers.events()
+    },
+  }
+}
+
+export function lifecycleEventParams(state: LifecyclePageState): LifecycleEventFilters {
+  const params: LifecycleEventFilters = { limit: LIFECYCLE_PAGE_LIMIT, offset: state.offset }
+  if (state.eventType) params.event_type = state.eventType as LifecycleEventType
+  if (state.scope) params.scope = state.scope as LifecycleScope
+  if (state.disposition) params.disposition = state.disposition as LifecycleEventFilters['disposition']
+  if (state.privilegedOnly) params.is_privileged = true
   return params
+}
+
+export function lifecyclePageLabel(offset: number, visible: number, total: number): string {
+  if (visible === 0 || total === 0) return `Showing 0 of ${total} matching events`
+  return `Showing ${offset + 1}–${Math.min(offset + visible, total)} of ${total} matching events`
 }
 
 type DispositionTrigger = (request: {
@@ -28,14 +92,29 @@ type DispositionTrigger = (request: {
   body: { disposition: HumanEventDisposition }
 }) => { unwrap: () => Promise<unknown> }
 
-export async function submitDisposition(
-  trigger: DispositionTrigger,
-  eventId: string,
-  disposition: HumanEventDisposition,
-): Promise<void> {
-  try {
-    await trigger({ id: eventId, body: { disposition } }).unwrap()
-  } catch {
-    // RTK Query exposes the actionable error through mutationState in the page.
+export function createDispositionController(
+  onActiveEventChange: (id: string | null) => void,
+) {
+  let activeEventId: string | null = null
+
+  return {
+    getActiveEventId: () => activeEventId,
+    async submit(
+      trigger: DispositionTrigger,
+      eventId: string,
+      disposition: HumanEventDisposition,
+    ): Promise<void> {
+      if (activeEventId !== null) return
+      activeEventId = eventId
+      onActiveEventChange(eventId)
+      try {
+        await trigger({ id: eventId, body: { disposition } }).unwrap()
+      } catch {
+        // The page renders RTK Query's mutation error state.
+      } finally {
+        activeEventId = null
+        onActiveEventChange(null)
+      }
+    },
   }
 }

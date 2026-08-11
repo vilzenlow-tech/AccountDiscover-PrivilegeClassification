@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useReducer, useState } from 'react'
 
 import {
   useGetLifecycleEventsQuery,
@@ -26,7 +26,15 @@ import {
 } from '../../components/ui'
 import CoverageNotice from './CoverageNotice'
 import LifecycleChart from './LifecycleChart'
-import { lifecycleEventParams, submitDisposition } from './lifecycleEventsModel'
+import {
+  INITIAL_LIFECYCLE_PAGE_STATE,
+  LIFECYCLE_PAGE_LIMIT,
+  createDispositionController,
+  createLifecyclePageHandlers,
+  lifecycleEventParams,
+  lifecyclePageLabel,
+  lifecyclePageReducer,
+} from './lifecycleEventsModel'
 
 const RISK_TONE: Record<EventRisk, string> = {
   critical: 'red',
@@ -70,27 +78,34 @@ const VERDICTS: Array<{ value: HumanEventDisposition; label: string }> = [
 
 export default function LifecycleEvents() {
   const can = useCan()
-  const [eventType, setEventType] = useState('')
-  const [scope, setScope] = useState('')
-  const [disposition, setDisposition] = useState('pending')
-  const [privilegedOnly, setPrivilegedOnly] = useState(false)
-
-  const params = useMemo(
-    () => lifecycleEventParams({ eventType, scope, disposition, privilegedOnly }),
-    [eventType, scope, disposition, privilegedOnly],
-  )
+  const [pageState, dispatch] = useReducer(lifecyclePageReducer, INITIAL_LIFECYCLE_PAGE_STATE)
+  const params = useMemo(() => lifecycleEventParams(pageState), [pageState])
   const metrics = useGetLifecycleMetricsQuery({ window_days: 30 })
   const events = useGetLifecycleEventsQuery(params)
   const [setEventDisposition, dispositionState] = useSetDispositionMutation()
+  const mutationEventId = dispositionState.isLoading
+    ? dispositionState.originalArgs?.id ?? null
+    : null
+  const [activeDispositionId, setActiveDispositionId] = useState<string | null>(mutationEventId)
+  const dispositionController = useMemo(
+    () => createDispositionController(setActiveDispositionId),
+    [],
+  )
+  const savingEventId = activeDispositionId ?? mutationEventId
+  const dispositionBusy = savingEventId !== null || dispositionState.isLoading
+  const pageHandlers = createLifecyclePageHandlers(dispatch, {
+    metrics: metrics.refetch,
+    events: events.refetch,
+  })
 
-  if (metrics.isLoading || events.isLoading) {
-    return <LoadingPanel label="Loading lifecycle events" />
-  }
   if (metrics.error) {
     return <ErrorState detail={apiErrorMessage(metrics.error)} onRetry={metrics.refetch} />
   }
   if (events.error) {
     return <ErrorState detail={apiErrorMessage(events.error)} onRetry={events.refetch} />
+  }
+  if (metrics.isLoading || events.isLoading) {
+    return <LoadingPanel label="Loading lifecycle events" />
   }
   if (!metrics.data) {
     return (
@@ -108,19 +123,35 @@ export default function LifecycleEvents() {
   const columns: Column<LifecycleEvent>[] = [
     {
       key: 'detected_at',
-      header: 'First seen',
-      render: (row) => new Date(row.detected_at).toLocaleString(),
+      header: 'Detected',
+      render: (row) => formatDetectedAtUtc(row.detected_at),
     },
     {
       key: 'account_name',
       header: 'Account',
       render: (row) => (
         <span className="font-medium text-slate-900">
-          {row.account_name}
+          <span className="block">{row.account_name}</span>
           {row.previous_account_name ? (
-            <span className="ml-1 text-xs text-slate-500">
+            <span className="block text-xs text-slate-500">
               (was {row.previous_account_name})
             </span>
+          ) : null}
+          <span className="block text-xs font-normal text-slate-500">
+            {row.auth_source}
+            {row.native_id ? ` · Native ID ${row.native_id}` : ''}
+          </span>
+        </span>
+      ),
+    },
+    {
+      key: 'asset',
+      header: 'Asset at event',
+      render: (row) => (
+        <span>
+          <span className="block font-medium text-slate-900">{row.asset_hostname_at_event}</span>
+          {row.asset_ip_address_at_event ? (
+            <span className="block text-xs text-slate-500">{row.asset_ip_address_at_event}</span>
           ) : null}
         </span>
       ),
@@ -152,21 +183,30 @@ export default function LifecycleEvents() {
       key: 'actions',
       header: 'Set verdict',
       render: (row) => can('lifecycle:dispose') && row.disposition === 'pending' ? (
-        <label className="block min-w-48">
-          <span className="sr-only">Set verdict for {row.account_name}</span>
-          <NativeSelect
-            value=""
-            placeholder="Choose a verdict"
-            options={VERDICTS}
-            onChange={(value) => {
-              void submitDisposition(
-                setEventDisposition,
-                row.id,
-                value as HumanEventDisposition,
-              )
-            }}
-          />
-        </label>
+        <div className="min-w-56">
+          <fieldset disabled={dispositionBusy} className="min-w-0 border-0 p-0">
+            <label className="block">
+              <span className="sr-only">Set verdict for {verdictIdentity(row)}</span>
+              <NativeSelect
+                value=""
+                placeholder="Choose a verdict"
+                options={VERDICTS}
+                onChange={(value) => {
+                  void dispositionController.submit(
+                    setEventDisposition,
+                    row.id,
+                    value as HumanEventDisposition,
+                  )
+                }}
+              />
+            </label>
+          </fieldset>
+          {savingEventId === row.id ? (
+            <span className="mt-1 block text-xs font-medium text-blue-700" role="status">
+              Saving verdict for {row.account_name} on {row.asset_hostname_at_event}…
+            </span>
+          ) : null}
+        </div>
       ) : <span className="text-xs text-slate-400">—</span>,
     },
   ]
@@ -217,34 +257,42 @@ export default function LifecycleEvents() {
 
       <DataPanel
         title="Events"
-        detail={`Showing ${rows.length} of ${total} matching events; observations are limited to completed scans and the current coverage shown above.`}
+        detail={`${lifecyclePageLabel(pageState.offset, rows.length, total)}; observations are limited to completed scans and the current coverage shown above.`}
       >
         <div className="flex flex-wrap items-end gap-3 border-b border-slate-200 bg-slate-50/60 px-4 py-3">
           <label className="min-w-44 text-xs font-semibold text-slate-700">
             <span className="mb-1 block">Event type</span>
-            <NativeSelect value={eventType} options={EVENT_TYPE_OPTIONS} onChange={setEventType} />
+            <NativeSelect
+              value={pageState.eventType}
+              options={EVENT_TYPE_OPTIONS}
+              onChange={pageHandlers.setEventType}
+            />
           </label>
           <label className="min-w-44 text-xs font-semibold text-slate-700">
             <span className="mb-1 block">Target scope</span>
-            <NativeSelect value={scope} options={SCOPE_OPTIONS} onChange={setScope} />
+            <NativeSelect
+              value={pageState.scope}
+              options={SCOPE_OPTIONS}
+              onChange={pageHandlers.setScope}
+            />
           </label>
           <label className="min-w-52 text-xs font-semibold text-slate-700">
             <span className="mb-1 block">Disposition</span>
             <NativeSelect
-              value={disposition}
+              value={pageState.disposition}
               options={DISPOSITION_OPTIONS}
-              onChange={setDisposition}
+              onChange={pageHandlers.setDisposition}
             />
           </label>
           <label className="flex h-9 items-center gap-2 text-sm text-slate-700">
             <input
               type="checkbox"
-              checked={privilegedOnly}
-              onChange={(event) => setPrivilegedOnly(event.target.checked)}
+              checked={pageState.privilegedOnly}
+              onChange={(event) => pageHandlers.setPrivilegedOnly(event.target.checked)}
             />
             Privileged only
           </label>
-          <ActionButton onClick={() => events.refetch()}>Refresh</ActionButton>
+          <ActionButton onClick={pageHandlers.refresh}>Refresh</ActionButton>
         </div>
         {dispositionState.error ? (
           <div className="px-4 pt-3">
@@ -259,9 +307,37 @@ export default function LifecycleEvents() {
           rows={rows}
           getRowKey={(row) => row.id}
           empty="No lifecycle events match these filters."
-          minWidth={1080}
+          minWidth={1260}
         />
+        <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3">
+          <ActionButton
+            disabled={pageState.offset === 0}
+            onClick={pageHandlers.previousPage}
+          >
+            Previous
+          </ActionButton>
+          <span className="text-xs text-slate-600">
+            {lifecyclePageLabel(pageState.offset, rows.length, total)}
+          </span>
+          <ActionButton
+            disabled={pageState.offset + LIFECYCLE_PAGE_LIMIT >= total}
+            onClick={() => pageHandlers.nextPage(total)}
+          >
+            Next
+          </ActionButton>
+        </div>
       </DataPanel>
     </PageFrame>
   )
+}
+
+function verdictIdentity(row: LifecycleEvent): string {
+  const ip = row.asset_ip_address_at_event ? ` (${row.asset_ip_address_at_event})` : ''
+  return `${row.account_name} on ${row.asset_hostname_at_event}${ip}`
+}
+
+function formatDetectedAtUtc(value: string): string {
+  const instant = new Date(value)
+  if (Number.isNaN(instant.valueOf())) return `${value} (invalid timestamp)`
+  return instant.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')
 }

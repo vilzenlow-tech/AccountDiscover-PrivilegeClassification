@@ -2,28 +2,49 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { LifecycleEvent, LifecycleMetrics } from '../../api/types'
+import type {
+  LifecycleEvent,
+  LifecycleMetrics,
+} from '../../api/types'
 
 const mocks = vi.hoisted(() => ({
-  canDispose: true,
+  roles: ['admin'] as string[],
   events: {} as Record<string, unknown>,
   metrics: {} as Record<string, unknown>,
   mutationState: {} as Record<string, unknown>,
   setDisposition: vi.fn(),
+  lastEventParams: undefined as unknown,
 }))
 
 vi.mock('../../api/apiSlice', () => ({
-  useGetLifecycleEventsQuery: () => mocks.events,
+  useGetLifecycleEventsQuery: (params: unknown) => {
+    mocks.lastEventParams = params
+    return mocks.events
+  },
   useGetLifecycleMetricsQuery: () => mocks.metrics,
   useSetDispositionMutation: () => [mocks.setDisposition, mocks.mutationState],
 }))
 
-vi.mock('../../app/rbac', () => ({
-  useCan: () => (permission: string) => permission === 'lifecycle:dispose' && mocks.canDispose,
-}))
+vi.mock('../../app/rbac', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../app/rbac')>()
+  return {
+    ...actual,
+    useCan: () => {
+      const permissions = actual.permissionsForRoles(mocks.roles)
+      return (permission: Parameters<typeof permissions.has>[0]) => permissions.has(permission)
+    },
+  }
+})
 
 import LifecycleEvents from './LifecycleEvents'
-import { lifecycleEventParams, submitDisposition } from './lifecycleEventsModel'
+import {
+  createDispositionController,
+  createLifecyclePageHandlers,
+  lifecycleEventParams,
+  lifecyclePageLabel,
+  lifecyclePageReducer,
+  type LifecyclePageState,
+} from './lifecycleEventsModel'
 
 const coverage = {
   as_of: '2026-08-08T12:00:00Z',
@@ -103,138 +124,244 @@ function renderPage(): string {
   return renderToStaticMarkup(createElement(LifecycleEvents))
 }
 
-function ready(events = [event({})], total = events.length) {
+function buttonTag(markup: string, label: string): string {
+  return markup.match(new RegExp(`<button[^>]*>${label}</button>`))?.[0] ?? ''
+}
+
+function ready(events = [event({})], total = events.length, offset = 0) {
   mocks.metrics = { data: metrics, isLoading: false, refetch: vi.fn() }
   mocks.events = {
-    data: { items: events, total, limit: 100, offset: 0 },
+    data: { items: events, total, limit: 100, offset },
     isLoading: false,
     refetch: vi.fn(),
   }
 }
 
-describe('lifecycleEventParams', () => {
-  it('defaults to pending events with a bounded first page', () => {
+describe('lifecycle page model', () => {
+  it('builds the default bounded pending page query', () => {
     expect(lifecycleEventParams({
-      eventType: '',
-      scope: '',
-      disposition: 'pending',
-      privilegedOnly: false,
-    })).toEqual({ limit: 100, disposition: 'pending' })
+      eventType: '', scope: '', disposition: 'pending', privilegedOnly: false, offset: 0,
+    })).toEqual({ limit: 100, offset: 0, disposition: 'pending' })
   })
 
-  it('includes changed filters and omits filters reset to all', () => {
-    expect(lifecycleEventParams({
-      eventType: 'renamed',
-      scope: 'db',
-      disposition: '',
-      privilegedOnly: true,
-    })).toEqual({ limit: 100, event_type: 'renamed', scope: 'db', is_privileged: true })
+  it('routes filter callbacks through the reducer and resets the page offset', () => {
+    let state: LifecyclePageState = {
+      eventType: '', scope: '', disposition: 'pending', privilegedOnly: false, offset: 100,
+    }
+    const handlers = createLifecyclePageHandlers(
+      (action) => { state = lifecyclePageReducer(state, action) },
+      { metrics: vi.fn(), events: vi.fn() },
+    )
+
+    handlers.setEventType('renamed')
+    expect(state.offset).toBe(0)
+    state = { ...state, offset: 100 }
+    handlers.setScope('db')
+    expect(state.offset).toBe(0)
+    state = { ...state, offset: 100 }
+    handlers.setDisposition('')
+    expect(state.offset).toBe(0)
+    state = { ...state, offset: 100 }
+    handlers.setPrivilegedOnly(true)
+    expect(state.offset).toBe(0)
+
+    expect(state).toEqual({
+      eventType: 'renamed', scope: 'db', disposition: '', privilegedOnly: true, offset: 0,
+    })
+    expect(lifecycleEventParams(state)).toEqual({
+      limit: 100, offset: 0, event_type: 'renamed', scope: 'db', is_privileged: true,
+    })
+  })
+
+  it('keeps previous and next callbacks inside page bounds', () => {
+    let state: LifecyclePageState = {
+      eventType: '', scope: '', disposition: 'pending', privilegedOnly: false, offset: 0,
+    }
+    const handlers = createLifecyclePageHandlers(
+      (action) => { state = lifecyclePageReducer(state, action) },
+      { metrics: vi.fn(), events: vi.fn() },
+    )
+
+    handlers.previousPage()
+    expect(state.offset).toBe(0)
+    handlers.nextPage(220)
+    expect(state.offset).toBe(100)
+    handlers.nextPage(220)
+    expect(state.offset).toBe(200)
+    handlers.nextPage(220)
+    expect(state.offset).toBe(200)
+    handlers.previousPage()
+    expect(state.offset).toBe(100)
+  })
+
+  it('refreshes both lifecycle queries through the page callback', () => {
+    const metricsRefetch = vi.fn()
+    const eventsRefetch = vi.fn()
+    const handlers = createLifecyclePageHandlers(vi.fn(), {
+      metrics: metricsRefetch,
+      events: eventsRefetch,
+    })
+
+    handlers.refresh()
+
+    expect(metricsRefetch).toHaveBeenCalledOnce()
+    expect(eventsRefetch).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    [0, 0, 0, 'Showing 0 of 0 matching events'],
+    [0, 100, 220, 'Showing 1–100 of 220 matching events'],
+    [200, 20, 220, 'Showing 201–220 of 220 matching events'],
+  ])('describes the visible page range honestly', (offset, visible, total, expected) => {
+    expect(lifecyclePageLabel(offset, visible, total)).toBe(expected)
+  })
+
+  it('serializes concurrent verdicts and clears the active row after success', async () => {
+    const active: Array<string | null> = []
+    const controller = createDispositionController((id) => active.push(id))
+    let resolve!: () => void
+    const pending = new Promise<void>((done) => { resolve = done })
+    const trigger = vi.fn()
+      .mockReturnValueOnce({ unwrap: () => pending })
+      .mockReturnValue({ unwrap: () => Promise.resolve() })
+
+    const first = controller.submit(trigger, 'event-1', 'accepted_risk')
+    const blocked = controller.submit(trigger, 'event-2', 'unauthorized_revoked')
+    await blocked
+
+    expect(trigger).toHaveBeenCalledOnce()
+    expect(controller.getActiveEventId()).toBe('event-1')
+    expect(active).toEqual(['event-1'])
+    resolve()
+    await first
+    expect(controller.getActiveEventId()).toBeNull()
+    expect(active).toEqual(['event-1', null])
+  })
+
+  it('catches a rejected verdict and clears the active row in finally', async () => {
+    const active: Array<string | null> = []
+    const controller = createDispositionController((id) => active.push(id))
+    const trigger = vi.fn().mockReturnValue({
+      unwrap: () => Promise.reject(new Error('network failure')),
+    })
+
+    await expect(controller.submit(trigger, 'event-7', 'accepted_risk')).resolves.toBeUndefined()
+    expect(trigger).toHaveBeenCalledWith({
+      id: 'event-7', body: { disposition: 'accepted_risk' },
+    })
+    expect(controller.getActiveEventId()).toBeNull()
+    expect(active).toEqual(['event-7', null])
   })
 })
 
 describe('LifecycleEvents', () => {
   beforeEach(() => {
-    mocks.canDispose = true
+    mocks.roles = ['admin']
     mocks.mutationState = {}
     mocks.setDisposition.mockReset()
+    mocks.lastEventParams = undefined
     ready()
   })
 
   it('renders a loading state while either lifecycle request is pending', () => {
     mocks.metrics = { isLoading: true, refetch: vi.fn() }
-
     expect(renderPage()).toContain('Loading lifecycle events')
   })
 
   it.each([
     ['metrics', { status: 503, data: { detail: 'Metrics unavailable' } }],
     ['events', { status: 502, data: { detail: 'Events unavailable' } }],
-  ])('renders the %s request error', (source, error) => {
-    if (source === 'metrics') mocks.metrics = { error, isLoading: false, refetch: vi.fn() }
-    else mocks.events = { error, isLoading: false, refetch: vi.fn() }
-
+  ])('surfaces a %s error even while the other request is loading', (source, error) => {
+    if (source === 'metrics') {
+      mocks.metrics = { error, isLoading: false, refetch: vi.fn() }
+      mocks.events = { isLoading: true, refetch: vi.fn() }
+    } else {
+      mocks.metrics = { data: metrics, isLoading: true, refetch: vi.fn() }
+      mocks.events = { error, isLoading: false, refetch: vi.fn() }
+    }
     expect(renderPage()).toContain(source === 'metrics' ? 'Metrics unavailable' : 'Events unavailable')
   })
 
   it('treats a successful metrics response without data as unavailable', () => {
     mocks.metrics = { isLoading: false, refetch: vi.fn() }
-
     expect(renderPage()).toContain('Lifecycle metrics unavailable')
   })
 
-  it('composes coverage, four qualified metrics, chart, filters, and an honest page total', () => {
+  it('composes qualified counts and immutable account/asset identity', () => {
     const markup = renderPage()
 
+    expect(mocks.lastEventParams).toEqual({ limit: 100, offset: 0, disposition: 'pending' })
     expect(markup).toContain('Coverage is 80%')
-    expect(markup).toContain('Pending PID reviews')
-    expect(markup).toContain('New privileged (30d)')
-    expect(markup).toContain('New normal (30d)')
-    expect(markup).toContain('Disappeared / renamed')
     expect(markup.match(/Observed in completed scans/g)).toHaveLength(5)
     expect(markup).toContain('Account creations over time')
-    expect(markup).toContain('Showing 1 of 1 matching events')
-    expect(markup).toContain('<table')
-    expect(markup).toContain('Event type')
-    expect(markup).toContain('Target scope')
-    expect(markup).toContain('Disposition')
+    expect(markup).toContain('Showing 1–1 of 1 matching events')
+    expect(markup).toContain('db-prod-1')
+    expect(markup).toContain('192.0.2.10')
+    expect(markup).toContain('local · Native ID 1001')
+    expect(markup).toContain('2026-08-08 11:00:00 UTC')
+    expect(markup).toContain('>Detected</th>')
+    expect(markup).not.toContain('>First seen</th>')
   })
 
-  it('renders the empty table state when no event matches the filters', () => {
+  it('renders the empty table state and bounded pagination controls', () => {
     ready([], 0)
-
     const markup = renderPage()
+
     expect(markup).toContain('Showing 0 of 0 matching events')
     expect(markup).toContain('No lifecycle events match these filters.')
+    expect(buttonTag(markup, 'Previous')).toContain('disabled=""')
+    expect(buttonTag(markup, 'Next')).toContain('disabled=""')
   })
 
-  it.each(['admin', 'security analyst'])('shows a pending-row verdict control to an authorized %s', () => {
+  it.each([
+    ['admin', true],
+    ['security_analyst', true],
+    ['auditor', false],
+    ['viewer', false],
+  ])('applies the real %s permission set to verdict controls', (role, visible) => {
+    mocks.roles = [role]
     const markup = renderPage()
+    const label = 'Set verdict for new_admin on db-prod-1 (192.0.2.10)'
 
-    expect(markup).toContain('Set verdict for new_admin')
-    expect(markup).toContain('Choose a verdict')
-  })
-
-  it.each(['auditor', 'viewer'])('hides disposition controls from a read-only %s', () => {
-    mocks.canDispose = false
-
-    const markup = renderPage()
-    expect(markup).not.toContain('Set verdict for new_admin')
-    expect(markup).not.toContain('Choose a verdict')
+    expect(markup.includes(label)).toBe(visible)
+    expect(markup.includes('Choose a verdict')).toBe(visible)
   })
 
   it('offers a verdict only for exactly pending rows', () => {
     ready([
       event({ id: 'pending', account_name: 'pending_account' }),
-      event({
-        id: 'reviewed',
-        account_name: 'reviewed_account',
-        disposition: 'accepted_risk',
-      }),
+      event({ id: 'reviewed', account_name: 'reviewed_account', disposition: 'accepted_risk' }),
     ])
-
     const markup = renderPage()
-    expect(markup).toContain('Set verdict for pending_account')
+
+    expect(markup).toContain('Set verdict for pending_account on db-prod-1 (192.0.2.10)')
     expect(markup).not.toContain('Set verdict for reviewed_account')
     expect(markup.match(/Choose a verdict/g)).toHaveLength(1)
   })
 
+  it('disables every verdict control and identifies the row currently saving', () => {
+    ready([
+      event({ id: 'event-pending', account_name: 'saving_account' }),
+      event({ id: 'event-other', account_name: 'other_account' }),
+    ])
+    mocks.mutationState = { isLoading: true, originalArgs: { id: 'event-pending' } }
+    const markup = renderPage()
+
+    expect(markup.match(/<fieldset disabled=""/g)).toHaveLength(2)
+    expect(markup).toContain('Saving verdict for saving_account on db-prod-1')
+    expect(markup).not.toContain('Saving verdict for other_account')
+  })
+
+  it('enables only the valid initial next-page direction', () => {
+    ready([event({})], 220)
+    const markup = renderPage()
+
+    expect(buttonTag(markup, 'Previous')).toContain('disabled=""')
+    expect(buttonTag(markup, 'Next')).not.toContain('disabled=""')
+  })
+
   it('exposes a disposition mutation failure near the events table', () => {
     mocks.mutationState = { error: { status: 409, data: { detail: 'Already reviewed' } } }
-
     expect(renderPage()).toContain('Already reviewed')
-  })
-})
-
-describe('submitDisposition', () => {
-  it('sends the selected verdict and consumes a rejected unwrap promise', async () => {
-    const unwrap = vi.fn().mockRejectedValue(new Error('network failure'))
-    const trigger = vi.fn().mockReturnValue({ unwrap })
-
-    await expect(submitDisposition(trigger, 'event-7', 'accepted_risk')).resolves.toBeUndefined()
-    expect(trigger).toHaveBeenCalledWith({
-      id: 'event-7',
-      body: { disposition: 'accepted_risk' },
-    })
-    expect(unwrap).toHaveBeenCalledOnce()
   })
 })
