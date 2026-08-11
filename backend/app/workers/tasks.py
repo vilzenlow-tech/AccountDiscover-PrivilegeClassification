@@ -77,7 +77,45 @@ def run_report_task(run_id: str) -> dict:
     except (TypeError, ValueError):
         return {"error": "invalid_run_id"}
 
+    from app.models.report_schedule import ReportRun
     from app.services.report_execution import execute_report_run
 
     with SessionLocal() as db:
-        return execute_report_run(db, parsed_id)
+        result = execute_report_run(db, parsed_id)
+        run = db.get(ReportRun, parsed_id)
+        delivery_pending = (
+            run is not None
+            and run.status == "success"
+            and run.delivery_status == "pending"
+        )
+
+    if delivery_pending:
+        try:
+            deliver_report_task.apply_async(
+                args=[str(parsed_id)],
+                task_id=f"report-delivery-{parsed_id}",
+            )
+        except Exception as exc:
+            log.warning(
+                "report.delivery_queue_failed",
+                run_id=str(parsed_id),
+                category="queue",
+                error_type=type(exc).__name__,
+            )
+    return result
+
+
+@celery.task(name="adpct.deliver_report", autoretry_for=())
+def deliver_report_task(run_id: str) -> dict:
+    """Claim and attempt durable report email without automatic retries."""
+    if type(run_id) is not str:
+        return {"error": "invalid_run_id"}
+    try:
+        parsed_id = uuid.UUID(run_id)
+    except (TypeError, ValueError):
+        return {"error": "invalid_run_id"}
+
+    from app.services.report_execution import deliver_report_run
+
+    with SessionLocal() as db:
+        return deliver_report_run(db, parsed_id)

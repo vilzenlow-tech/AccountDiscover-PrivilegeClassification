@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text
 from sqlalchemy.dialects.postgresql import ENUM as PgEnum
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -44,6 +44,14 @@ class ReportSchedule(Base):
 
 class ReportRun(Base):
     __tablename__ = "report_runs"
+    __table_args__ = (
+        Index(
+            "ix_report_runs_delivery_recovery",
+            "status",
+            "delivery_status",
+            "delivery_started_at",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = uuid_pk()
     schedule_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -70,5 +78,11 @@ class ReportRun(Base):
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Delivery is an optional channel and cannot change generation success.
     delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    delivery_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="not_requested"
+    )
+    delivery_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     created_at: Mapped[datetime] = created_at()

@@ -20,7 +20,6 @@ log = structlog.get_logger()
 
 _INVALID_CRON = "Invalid report schedule configuration."
 _INVALID_PARAMETERS = "Invalid report parameters."
-_QUEUE_FAILED = "Report queue dispatch failed."
 _REPORT_DISPATCH_GRACE = timedelta(minutes=5)
 _REPORT_RUN_LEASE = timedelta(hours=1)
 
@@ -239,29 +238,6 @@ def _claim_and_create_report_run(schedule_id: uuid.UUID, now: datetime) -> uuid.
             return None
 
 
-def _mark_queue_failure(run_id: uuid.UUID, now: datetime) -> None:
-    from app.models.report_schedule import ReportRun
-
-    with SessionLocal() as db:
-        try:
-            run = db.execute(
-                select(ReportRun).where(ReportRun.id == run_id).with_for_update()
-            ).scalar_one_or_none()
-            if run is not None and run.status == "pending":
-                run.status = "failed"
-                run.error_detail = _QUEUE_FAILED
-                run.finished_at = now
-            db.commit()
-        except Exception as exc:
-            db.rollback()
-            log.warning(
-                "report.queue_failure_record_failed",
-                run_id=str(run_id),
-                category="queue_state",
-                error_type=type(exc).__name__,
-            )
-
-
 def _recoverable_report_run_predicate(now: datetime):
     from app.models.report_schedule import ReportRun
 
@@ -280,6 +256,28 @@ def _recoverable_report_run_predicate(now: datetime):
             ReportRun.status == "running",
             ReportRun.started_at.is_not(None),
             ReportRun.started_at <= lease_cutoff,
+        ),
+    )
+
+
+def _recoverable_delivery_predicate(now: datetime):
+    from app.models.report_schedule import ReportRun
+
+    dispatch_cutoff = now - _REPORT_DISPATCH_GRACE
+    lease_cutoff = now - _REPORT_RUN_LEASE
+    return and_(
+        ReportRun.status == "success",
+        or_(
+            and_(
+                ReportRun.delivery_status == "pending",
+                ReportRun.finished_at.is_not(None),
+                ReportRun.finished_at <= dispatch_cutoff,
+            ),
+            and_(
+                ReportRun.delivery_status == "sending",
+                ReportRun.delivery_started_at.is_not(None),
+                ReportRun.delivery_started_at <= lease_cutoff,
+            ),
         ),
     )
 
@@ -318,7 +316,7 @@ def _claim_recoverable_report_run(run_id: uuid.UUID, now: datetime) -> bool:
             return False
 
 
-def _enqueue_report_run(run_report_task, run_id: uuid.UUID, now: datetime) -> None:
+def _enqueue_report_run(run_report_task, run_id: uuid.UUID) -> None:
     try:
         run_report_task.apply_async(
             args=[str(run_id)],
@@ -331,7 +329,21 @@ def _enqueue_report_run(run_report_task, run_id: uuid.UUID, now: datetime) -> No
             category="queue",
             error_type=type(exc).__name__,
         )
-        _mark_queue_failure(run_id, now)
+
+
+def _enqueue_report_delivery(deliver_report_task, run_id: uuid.UUID) -> None:
+    try:
+        deliver_report_task.apply_async(
+            args=[str(run_id)],
+            task_id=f"report-delivery-{run_id}",
+        )
+    except Exception as exc:
+        log.warning(
+            "report.delivery_queue_failed",
+            run_id=str(run_id),
+            category="queue",
+            error_type=type(exc).__name__,
+        )
 
 
 def _recover_report_runs(now: datetime, run_report_task) -> None:
@@ -349,15 +361,33 @@ def _recover_report_runs(now: datetime, run_report_task) -> None:
 
     for run_id in candidate_ids:
         if _claim_recoverable_report_run(run_id, now):
-            _enqueue_report_run(run_report_task, run_id, now)
+            _enqueue_report_run(run_report_task, run_id)
+
+
+def _recover_report_deliveries(now: datetime, deliver_report_task) -> None:
+    from app.models.report_schedule import ReportRun
+
+    with SessionLocal() as db:
+        candidate_ids = list(
+            db.scalars(
+                select(ReportRun.id)
+                .where(_recoverable_delivery_predicate(now))
+                .order_by(ReportRun.finished_at, ReportRun.id)
+            )
+        )
+        db.rollback()
+
+    for run_id in candidate_ids:
+        _enqueue_report_delivery(deliver_report_task, run_id)
 
 
 def process_due_reports(*, now: datetime | None = None) -> None:
     """Claim each due report independently, commit it, then enqueue it."""
     from app.models.report_schedule import ReportSchedule
-    from app.workers.tasks import run_report_task
+    from app.workers.tasks import deliver_report_task, run_report_task
 
     claimed_at = now or datetime.now(UTC)
+    _recover_report_deliveries(claimed_at, deliver_report_task)
     _recover_report_runs(claimed_at, run_report_task)
     with SessionLocal() as db:
         candidate_ids = list(
@@ -377,7 +407,7 @@ def process_due_reports(*, now: datetime | None = None) -> None:
         run_id = _claim_and_create_report_run(schedule_id, claimed_at)
         if run_id is None:
             continue
-        _enqueue_report_run(run_report_task, run_id, claimed_at)
+        _enqueue_report_run(run_report_task, run_id)
 
 
 def build_scheduler() -> BackgroundScheduler:

@@ -14,11 +14,16 @@ from sqlalchemy.dialects.postgresql import ENUM as PgEnum
 from app.db import Base
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-MIGRATION_PATH = BACKEND_DIR / "alembic" / "versions" / "0016_scheduled_reporting.py"
+MIGRATION_PATHS = {
+    "0016": BACKEND_DIR / "alembic" / "versions" / "0016_scheduled_reporting.py",
+    "0017": BACKEND_DIR / "alembic" / "versions" / "0017_report_delivery_outbox.py",
+}
 
 
-def _migration_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("scheduled_reporting_0016", MIGRATION_PATH)
+def _migration_module(revision: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        f"scheduled_reporting_{revision}", MIGRATION_PATHS[revision]
+    )
     if spec is None or spec.loader is None:
         raise AssertionError("could not load scheduled-reporting migration")
     module = importlib.util.module_from_spec(spec)
@@ -101,11 +106,28 @@ def test_report_run_metadata_preserves_artifact_history_and_schedule_fk():
     assert table.c.artifact_filename.type.length == 255
     assert isinstance(table.c.error_detail.type, Text)
     assert isinstance(table.c.delivery_error.type, Text)
+    assert table.c.delivery_status.type.length == 16
+    assert table.c.delivery_status.nullable is False
+    assert table.c.delivery_status.default.arg == "not_requested"
+    assert table.c.delivery_started_at.type.timezone is True
+    assert table.c.delivery_started_at.nullable is True
     assert table.c.created_at.type.timezone is True
     assert {index.name for index in table.indexes} == {
+        "ix_report_runs_delivery_recovery",
         "ix_report_runs_schedule_id",
         "ix_report_runs_status",
     }
+    delivery_index = next(
+        index
+        for index in table.indexes
+        if index.name == "ix_report_runs_delivery_recovery"
+    )
+    assert tuple(column.name for column in delivery_index.columns) == (
+        "status",
+        "delivery_status",
+        "delivery_started_at",
+    )
+    assert delivery_index.unique is False
 
 
 def test_report_models_are_registered_in_shared_metadata_and_exports():
@@ -117,7 +139,7 @@ def test_report_models_are_registered_in_shared_metadata_and_exports():
 
 
 def test_migration_0016_extends_0015_and_emits_complete_postgresql_schema():
-    migration = _migration_module()
+    migration = _migration_module("0016")
 
     assert migration.revision == "0016"
     assert migration.down_revision == "0015"
@@ -135,6 +157,8 @@ def test_migration_0016_extends_0015_and_emits_complete_postgresql_schema():
     assert "DEFAULT 'csv'" in upgrade_sql
     assert "DEFAULT true" in upgrade_sql
     assert "DEFAULT 'pending'" in upgrade_sql
+    assert "delivery_status" not in upgrade_sql
+    assert "delivery_started_at" not in upgrade_sql
 
     downgrade_sql = _offline_sql(migration.downgrade)
     assert "DROP TABLE report_runs" in downgrade_sql
@@ -148,6 +172,26 @@ def test_migration_0016_extends_0015_and_emits_complete_postgresql_schema():
     )
 
 
+def test_migration_0017_adds_and_reverses_delivery_outbox_schema():
+    migration = _migration_module("0017")
+
+    assert migration.revision == "0017"
+    assert migration.down_revision == "0016"
+
+    upgrade_sql = _offline_sql(migration.upgrade)
+    assert "ADD COLUMN delivery_status VARCHAR(16) DEFAULT 'not_requested' NOT NULL" in upgrade_sql
+    assert "ADD COLUMN delivery_started_at TIMESTAMP WITH TIME ZONE" in upgrade_sql
+    assert (
+        "CREATE INDEX ix_report_runs_delivery_recovery ON report_runs "
+        "(status, delivery_status, delivery_started_at)"
+    ) in upgrade_sql
+
+    downgrade_sql = _offline_sql(migration.downgrade)
+    assert "DROP INDEX ix_report_runs_delivery_recovery" in downgrade_sql
+    assert "DROP COLUMN delivery_started_at" in downgrade_sql
+    assert "DROP COLUMN delivery_status" in downgrade_sql
+
+
 def test_declared_column_shapes_match_the_plan_contract():
     from app.models.report_schedule import ReportRun, ReportSchedule
 
@@ -159,3 +203,7 @@ def test_declared_column_shapes_match_the_plan_contract():
     assert isinstance(run.status.type, String) and run.status.type.length == 16
     assert isinstance(run.started_at.type, DateTime) and run.started_at.type.timezone is True
     assert isinstance(run.finished_at.type, DateTime) and run.finished_at.type.timezone is True
+    assert isinstance(run.delivery_status.type, String)
+    assert run.delivery_status.type.length == 16
+    assert isinstance(run.delivery_started_at.type, DateTime)
+    assert run.delivery_started_at.type.timezone is True

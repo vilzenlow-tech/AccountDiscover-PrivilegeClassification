@@ -242,7 +242,7 @@ def test_recovered_attempt_is_fenced_from_stale_worker_completion(
     monkeypatch.setattr(report_execution, "generate_report", blocked_generation)
     monkeypatch.setattr(
         report_execution,
-        "deliver_report",
+        "send_report_email",
         lambda *_args, **_kwargs: delivered.append(True),
     )
     results = []

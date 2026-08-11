@@ -281,6 +281,9 @@ def test_email_uses_tls_hidden_envelope_recipients_and_decompressed_attachment(
     assert server.to_addrs == ["alice@example.com", "bob@example.com"]
     assert server.message["To"] == "reports@example.com"
     assert server.message["Bcc"] is None
+    assert server.message["Message-ID"] == (
+        f"<report-run-{uuid.UUID(int=41).hex}@adpct.invalid>"
+    )
     serialized = server.message.as_string()
     assert "alice@example.com" not in serialized
     assert "bob@example.com" not in serialized

@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.notification import Notification
 from app.models.report_schedule import ReportRun, ReportSchedule
-from app.services.report_delivery import deliver_report
+from app.services.report_delivery import (
+    email_delivery_requested,
+    send_report_email,
+    stage_report_notification,
+)
 from app.services.reports import generate_report
 
 log = structlog.get_logger()
 
 _GENERATION_FAILED = "Report generation failed."
 _DELIVERY_FAILED = "Report delivery failed; email delivery skipped."
+_DELIVERY_LEASE = timedelta(hours=1)
 
 
 def _report_run_claim_statement(run_id: uuid.UUID):
@@ -26,6 +31,27 @@ def _report_run_claim_statement(run_id: uuid.UUID):
         select(ReportRun)
         .where(ReportRun.id == run_id, ReportRun.status == "pending")
         .with_for_update(skip_locked=True)
+    )
+
+
+def _report_delivery_claim_statement(run_id: uuid.UUID, now: datetime):
+    """Claim pending or lease-expired email delivery without waiting."""
+    return (
+        select(ReportRun)
+        .where(
+            ReportRun.id == run_id,
+            ReportRun.status == "success",
+            or_(
+                ReportRun.delivery_status == "pending",
+                and_(
+                    ReportRun.delivery_status == "sending",
+                    ReportRun.delivery_started_at.is_not(None),
+                    ReportRun.delivery_started_at <= now - _DELIVERY_LEASE,
+                ),
+            ),
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
     )
 
 
@@ -53,6 +79,15 @@ def _owns_attempt(run: ReportRun, started_at: datetime) -> bool:
         run.status == "running"
         and run.started_at is not None
         and _comparable_utc(run.started_at) == _comparable_utc(started_at)
+    )
+
+
+def _owns_delivery_attempt(run: ReportRun, started_at: datetime) -> bool:
+    return (
+        run.status == "success"
+        and run.delivery_status == "sending"
+        and run.delivery_started_at is not None
+        and _comparable_utc(run.delivery_started_at) == _comparable_utc(started_at)
     )
 
 
@@ -98,6 +133,8 @@ def _mark_generation_failed(
     run.row_count = None
     run.coverage_snapshot = None
     run.delivery_error = None
+    run.delivery_status = "not_requested"
+    run.delivery_started_at = None
     db.add(
         Notification(
             kind="report.failed",
@@ -116,7 +153,7 @@ def _mark_generation_failed(
 
 
 def execute_report_run(db: Session, run_id: uuid.UUID) -> dict:
-    """Claim, generate, deliver, and atomically finish one report run."""
+    """Claim, generate, and durably finish one report before email."""
     run = db.execute(_report_run_claim_statement(run_id)).scalar_one_or_none()
     if run is None:
         return _existing_result(db, run_id)
@@ -158,20 +195,116 @@ def execute_report_run(db: Session, run_id: uuid.UUID) -> dict:
         db.rollback()
         return result
 
-    run.artifact_gzip = artifact.gzipped
-    run.artifact_filename = artifact.filename
-    run.row_count = len(artifact.rows)
-    run.coverage_snapshot = artifact.coverage
-    run.status = "success"
-    run.error_detail = None
-    db.flush()
-
     try:
-        delivery_error = deliver_report(
+        run.artifact_gzip = artifact.gzipped
+        run.artifact_filename = artifact.filename
+        run.row_count = len(artifact.rows)
+        run.coverage_snapshot = artifact.coverage
+        run.status = "success"
+        run.error_detail = None
+        run.delivery_error = None
+        run.delivery_status = (
+            "pending" if email_delivery_requested(parameters) else "not_requested"
+        )
+        run.delivery_started_at = None
+        run.finished_at = datetime.now(UTC)
+        stage_report_notification(
             db,
             run=run,
             schedule_name=snapshot_name,
             artifact=artifact,
+        )
+        if run.schedule_id is not None:
+            schedule = db.execute(
+                _locked_schedule_statement(run.schedule_id)
+            ).scalar_one_or_none()
+            if schedule is not None and (
+                schedule.last_success_at is None
+                or _comparable_utc(run.window_end)
+                > _comparable_utc(schedule.last_success_at)
+            ):
+                schedule.last_success_at = run.window_end
+        result = {"status": "success", "rows": run.row_count}
+        db.commit()
+        return result
+    except Exception as exc:
+        db.rollback()
+        log.warning(
+            "report.completion_failed",
+            run_id=str(run_id),
+            category="persistence",
+            error_type=type(exc).__name__,
+        )
+        return _existing_result(db, run_id)
+
+
+def _finish_report_delivery(
+    db: Session,
+    run_id: uuid.UUID,
+    started_at: datetime,
+    delivery_error: str | None,
+) -> dict:
+    run = db.execute(_locked_run_statement(run_id)).scalar_one_or_none()
+    if run is None:
+        db.rollback()
+        return {"error": "run_not_found"}
+    if not _owns_delivery_attempt(run, started_at):
+        result = {"status": run.status, "rows": run.row_count or 0}
+        db.rollback()
+        return result
+
+    run.delivery_status = "sent" if delivery_error is None else "failed"
+    run.delivery_error = delivery_error
+    result = {"status": run.status, "rows": run.row_count or 0}
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        log.warning(
+            "report.delivery_completion_failed",
+            run_id=str(run_id),
+            category="persistence",
+            error_type=type(exc).__name__,
+        )
+        return _existing_result(db, run_id)
+    return result
+
+
+def deliver_report_run(
+    db: Session,
+    run_id: uuid.UUID,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """Claim and finish only the email phase of a durable successful run."""
+    started_at = now or datetime.now(UTC)
+    run = db.execute(
+        _report_delivery_claim_statement(run_id, started_at)
+    ).scalar_one_or_none()
+    if run is None:
+        return _existing_result(db, run_id)
+
+    run.delivery_status = "sending"
+    run.delivery_started_at = started_at
+    run.delivery_error = None
+    try:
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        log.warning(
+            "report.delivery_claim_failed",
+            run_id=str(run_id),
+            category="persistence",
+            error_type=type(exc).__name__,
+        )
+        return _existing_result(db, run_id)
+
+    parameters = run.parameters if type(run.parameters) is dict else {}
+    schedule_name = parameters.get("_schedule_name", "Ad-hoc report")
+    try:
+        delivery_error = send_report_email(
+            run=run,
+            schedule_name=schedule_name,
         )
     except Exception as exc:
         log.warning(
@@ -182,20 +315,4 @@ def execute_report_run(db: Session, run_id: uuid.UUID) -> dict:
         )
         delivery_error = _DELIVERY_FAILED
 
-    run.delivery_error = delivery_error
-    run.finished_at = datetime.now(UTC)
-
-    if run.schedule_id is not None:
-        schedule = db.execute(
-            _locked_schedule_statement(run.schedule_id)
-        ).scalar_one_or_none()
-        if schedule is not None and (
-            schedule.last_success_at is None
-            or _comparable_utc(run.window_end)
-            > _comparable_utc(schedule.last_success_at)
-        ):
-            schedule.last_success_at = run.window_end
-
-    result = {"status": "success", "rows": run.row_count}
-    db.commit()
-    return result
+    return _finish_report_delivery(db, run_id, started_at, delivery_error)

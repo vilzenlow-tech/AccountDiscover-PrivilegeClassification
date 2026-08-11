@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -14,7 +15,8 @@ import app.models  # noqa: F401
 from app.db import Base
 from app.models.enums import ReportType
 from app.models.report_schedule import ReportRun, ReportSchedule
-from app.services import scheduler
+from app.services import report_execution, scheduler
+from app.services.reports import ReportArtifact
 
 NOW = datetime(2026, 8, 11, 6, 0, 30, tzinfo=UTC)
 _DEFAULT_NEXT_RUN = object()
@@ -56,15 +58,16 @@ def _schedule(db, *, name, next_run_at=_DEFAULT_NEXT_RUN, **overrides):
 
 
 class _Queue:
-    def __init__(self, session_factory, *, failing_name=None):
+    def __init__(self, session_factory, *, failing_name=None, task_prefix="report-run"):
         self.session_factory = session_factory
         self.failing_name = failing_name
+        self.task_prefix = task_prefix
         self.calls = []
         self.visible_statuses = []
 
     def apply_async(self, *, args, task_id):
         run_id = uuid.UUID(args[0])
-        assert task_id == f"report-run-{run_id}"
+        assert task_id == f"{self.task_prefix}-{run_id}"
         with self.session_factory() as verify:
             run = verify.get(ReportRun, run_id)
             assert run is not None
@@ -255,7 +258,7 @@ def test_bad_cron_is_recorded_and_disabled_while_other_schedules_continue(
     assert queue.calls == [good_run.id]
 
 
-def test_queue_failure_is_terminal_and_does_not_stop_later_schedule(
+def test_ambiguous_queue_failure_leaves_committed_run_pending_and_continues(
     monkeypatch, session_factory
 ):
     with session_factory() as db:
@@ -272,12 +275,32 @@ def test_queue_failure_is_terminal_and_does_not_stop_later_schedule(
     with session_factory() as db:
         failed = db.query(ReportRun).filter_by(schedule_id=failed_id).one()
         good = db.query(ReportRun).filter_by(schedule_id=good_id).one()
-        assert failed.status == "failed"
-        assert failed.error_detail == "Report queue dispatch failed."
-        assert _utc(failed.finished_at) == NOW
+        assert failed.status == "pending"
+        assert failed.error_detail is None
+        assert failed.finished_at is None
         assert good.status == "pending"
         assert _utc(db.get(ReportSchedule, failed_id).next_run_at) > NOW
     assert set(queue.calls) == {failed.id, good.id}
+
+    generated = []
+    monkeypatch.setattr(
+        report_execution,
+        "generate_report",
+        lambda *_args, **_kwargs: generated.append(True)
+        or ReportArtifact(
+            rows=[],
+            gzipped=gzip.compress(b"account_name\n", mtime=0),
+            filename="account_lifecycle.csv",
+            coverage={"coverage_pct": 100, "assets_total": 0, "assets_stale": 0},
+        ),
+    )
+    with session_factory() as db:
+        first = report_execution.execute_report_run(db, failed.id)
+    with session_factory() as db:
+        second = report_execution.execute_report_run(db, failed.id)
+
+    assert first == second == {"status": "success", "rows": 0}
+    assert generated == [True]
 
 
 def test_only_enabled_due_schedules_are_claimed(monkeypatch, session_factory):
@@ -345,6 +368,87 @@ def test_lease_expired_running_run_is_reset_and_reenqueued(monkeypatch, session_
         assert _utc(recovered.started_at) == NOW
         assert recovered.error_detail is None
     assert queue.calls == [run_id]
+
+
+@pytest.mark.parametrize(
+    ("delivery_status", "delivery_started_at"),
+    [
+        ("pending", None),
+        ("sending", NOW - timedelta(hours=2)),
+    ],
+)
+def test_delivery_pending_or_stale_sending_success_is_reenqueued_without_regeneration(
+    monkeypatch,
+    session_factory,
+    delivery_status,
+    delivery_started_at,
+):
+    from app.workers import tasks
+
+    with session_factory() as db:
+        run = ReportRun(
+            schedule_id=None,
+            report_type=ReportType.account_lifecycle,
+            parameters={"_format": "csv", "_schedule_name": "Delivery recovery"},
+            window_start=NOW - timedelta(days=1),
+            window_end=NOW,
+            status="success",
+            finished_at=NOW - timedelta(minutes=10),
+            delivery_status=delivery_status,
+            delivery_started_at=delivery_started_at,
+        )
+        db.add(run)
+        db.commit()
+        run_id = run.id
+
+    generation_queue = _Queue(session_factory)
+    delivery_queue = _Queue(session_factory, task_prefix="report-delivery")
+    monkeypatch.setattr(scheduler, "SessionLocal", session_factory)
+    monkeypatch.setattr(tasks, "run_report_task", generation_queue)
+    monkeypatch.setattr(tasks, "deliver_report_task", delivery_queue, raising=False)
+
+    scheduler.process_due_reports(now=NOW)
+
+    with session_factory() as db:
+        recovered = db.get(ReportRun, run_id)
+        assert recovered.status == "success"
+        assert recovered.delivery_status == delivery_status
+        if delivery_started_at is None:
+            assert recovered.delivery_started_at is None
+        else:
+            assert _utc(recovered.delivery_started_at) == delivery_started_at
+    assert generation_queue.calls == []
+    assert delivery_queue.calls == [run_id]
+
+
+def test_fresh_sending_delivery_is_not_reenqueued(monkeypatch, session_factory):
+    from app.workers import tasks
+
+    with session_factory() as db:
+        run = ReportRun(
+            schedule_id=None,
+            report_type=ReportType.account_lifecycle,
+            parameters={"_format": "csv", "_schedule_name": "Fresh delivery"},
+            window_start=NOW - timedelta(days=1),
+            window_end=NOW,
+            status="success",
+            finished_at=NOW - timedelta(minutes=10),
+            delivery_status="sending",
+            delivery_started_at=NOW - timedelta(minutes=5),
+        )
+        db.add(run)
+        db.commit()
+
+    generation_queue = _Queue(session_factory)
+    delivery_queue = _Queue(session_factory, task_prefix="report-delivery")
+    monkeypatch.setattr(scheduler, "SessionLocal", session_factory)
+    monkeypatch.setattr(tasks, "run_report_task", generation_queue)
+    monkeypatch.setattr(tasks, "deliver_report_task", delivery_queue, raising=False)
+
+    scheduler.process_due_reports(now=NOW)
+
+    assert generation_queue.calls == []
+    assert delivery_queue.calls == []
 
 
 def test_due_claim_statement_uses_postgres_skip_locked_and_rechecks_due_predicate():

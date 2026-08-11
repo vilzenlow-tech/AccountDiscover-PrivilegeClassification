@@ -42,7 +42,8 @@ def session_factory(tmp_path):
     engine.dispose()
 
 
-def _seed(session_factory, *, status="pending", anchor=None):
+def _seed(session_factory, *, status="pending", anchor=None, recipients=None):
+    recipients = recipients or []
     with session_factory() as db:
         schedule = ReportSchedule(
             name="Original report",
@@ -51,7 +52,7 @@ def _seed(session_factory, *, status="pending", anchor=None):
             parameters={"window_days": 7},
             format="xlsx",
             enabled=True,
-            email_recipients=[],
+            email_recipients=recipients,
             last_success_at=anchor,
             next_run_at=NOW + timedelta(days=1),
         )
@@ -64,7 +65,7 @@ def _seed(session_factory, *, status="pending", anchor=None):
                 "window_days": 7,
                 "_format": "csv",
                 "_schedule_name": "Snapshot report",
-                "_email_recipients": [],
+                "_email_recipients": recipients,
             },
             window_start=START,
             window_end=NOW,
@@ -100,7 +101,9 @@ def test_success_claims_running_before_generation_and_commits_artifact_notificat
     monkeypatch.setattr(report_execution, "generate_report", generate)
 
     with session_factory() as db:
-        result = report_execution.execute_report_run(db, run_id)
+        report_execution.execute_report_run(db, run_id)
+    with session_factory() as db:
+        result = report_execution.deliver_report_run(db, run_id, now=NOW)
 
     with session_factory() as db:
         run = db.get(ReportRun, run_id)
@@ -113,6 +116,8 @@ def test_success_claims_running_before_generation_and_commits_artifact_notificat
         assert run.coverage_snapshot == _artifact().coverage
         assert run.error_detail is None
         assert run.delivery_error is None
+        assert run.delivery_status == "not_requested"
+        assert run.delivery_started_at is None
         assert run.finished_at is not None
         assert _utc(schedule.last_success_at) == NOW
         notifications = db.query(Notification).filter_by(kind="report.ready").all()
@@ -121,10 +126,13 @@ def test_success_claims_running_before_generation_and_commits_artifact_notificat
 
 
 def test_delivery_error_is_nonfatal_and_persisted(monkeypatch, session_factory):
-    schedule_id, run_id = _seed(session_factory)
+    schedule_id, run_id = _seed(
+        session_factory,
+        recipients=["audit@example.com"],
+    )
     monkeypatch.setattr(report_execution, "generate_report", lambda *args, **kwargs: _artifact())
 
-    def deliver(_db, *, run, **_kwargs):
+    def deliver(*, run, **_kwargs):
         assert run.status == "success"
         assert run.artifact_gzip == _artifact().gzipped
         assert run.artifact_filename == "account_lifecycle.csv"
@@ -134,16 +142,20 @@ def test_delivery_error_is_nonfatal_and_persisted(monkeypatch, session_factory):
 
     monkeypatch.setattr(
         report_execution,
-        "deliver_report",
+        "send_report_email",
         deliver,
+        raising=False,
     )
 
     with session_factory() as db:
-        result = report_execution.execute_report_run(db, run_id)
+        report_execution.execute_report_run(db, run_id)
+    with session_factory() as db:
+        result = report_execution.deliver_report_run(db, run_id, now=NOW)
 
     with session_factory() as db:
         run = db.get(ReportRun, run_id)
         assert result["status"] == "success"
+        assert run.delivery_status == "failed"
         assert run.delivery_error == "SMTP connection failed; email delivery skipped."
         assert _utc(db.get(ReportSchedule, schedule_id).last_success_at) == NOW
 
@@ -151,22 +163,26 @@ def test_delivery_error_is_nonfatal_and_persisted(monkeypatch, session_factory):
 def test_unexpected_delivery_exception_stays_success_and_hides_details(
     monkeypatch, session_factory
 ):
-    _, run_id = _seed(session_factory)
+    _, run_id = _seed(session_factory, recipients=["audit@example.com"])
     monkeypatch.setattr(report_execution, "generate_report", lambda *args, **kwargs: _artifact())
     monkeypatch.setattr(
         report_execution,
-        "deliver_report",
+        "send_report_email",
         lambda *args, **kwargs: (_ for _ in ()).throw(
             RuntimeError("smtp-secret private@example.com")
         ),
+        raising=False,
     )
 
     with session_factory() as db:
-        result = report_execution.execute_report_run(db, run_id)
+        report_execution.execute_report_run(db, run_id)
+    with session_factory() as db:
+        result = report_execution.deliver_report_run(db, run_id, now=NOW)
 
     with session_factory() as db:
         run = db.get(ReportRun, run_id)
         assert result["status"] == "success"
+        assert run.delivery_status == "failed"
         assert run.delivery_error == "Report delivery failed; email delivery skipped."
         assert "smtp-secret" not in run.delivery_error
         assert "private@example.com" not in run.delivery_error
@@ -184,6 +200,11 @@ def test_generation_validation_and_size_failures_are_terminal_without_anchor(
 ):
     anchor = START - timedelta(days=1)
     schedule_id, run_id = _seed(session_factory, anchor=anchor)
+    with session_factory() as db:
+        run = db.get(ReportRun, run_id)
+        run.delivery_status = "pending"
+        run.delivery_started_at = NOW
+        db.commit()
     delivered = []
     monkeypatch.setattr(
         report_execution,
@@ -191,7 +212,10 @@ def test_generation_validation_and_size_failures_are_terminal_without_anchor(
         lambda *args, **kwargs: (_ for _ in ()).throw(failure),
     )
     monkeypatch.setattr(
-        report_execution, "deliver_report", lambda *args, **kwargs: delivered.append(True)
+        report_execution,
+        "send_report_email",
+        lambda *args, **kwargs: delivered.append(True),
+        raising=False,
     )
 
     with session_factory() as db:
@@ -205,6 +229,8 @@ def test_generation_validation_and_size_failures_are_terminal_without_anchor(
         assert run.finished_at is not None
         assert run.artifact_gzip is None
         assert run.delivery_error is None
+        assert run.delivery_status == "not_requested"
+        assert run.delivery_started_at is None
         assert _utc(db.get(ReportSchedule, schedule_id).last_success_at) == anchor
         assert delivered == []
         failed = db.query(Notification).filter_by(kind="report.failed").one()
@@ -313,7 +339,10 @@ def test_missing_run_is_stable_and_does_not_generate(monkeypatch, session_factor
 
 
 def test_schedule_edits_do_not_change_run_snapshots(monkeypatch, session_factory):
-    schedule_id, run_id = _seed(session_factory)
+    schedule_id, run_id = _seed(
+        session_factory,
+        recipients=["old@example.com"],
+    )
     captured = {}
     with session_factory() as db:
         schedule = db.get(ReportSchedule, schedule_id)
@@ -327,22 +356,27 @@ def test_schedule_edits_do_not_change_run_snapshots(monkeypatch, session_factory
         captured["parameters"] = kwargs["parameters"]
         return _artifact()
 
-    def deliver(*args, **kwargs):
+    def deliver(**kwargs):
         captured["name"] = kwargs["schedule_name"]
 
     monkeypatch.setattr(report_execution, "generate_report", generate)
-    monkeypatch.setattr(report_execution, "deliver_report", deliver)
+    monkeypatch.setattr(report_execution, "send_report_email", deliver, raising=False)
 
     with session_factory() as db:
         report_execution.execute_report_run(db, run_id)
+    with session_factory() as db:
+        report_execution.deliver_report_run(db, run_id, now=NOW)
 
     assert captured["format"] == "csv"
     assert captured["name"] == "Snapshot report"
-    assert captured["parameters"]["_email_recipients"] == []
+    assert captured["parameters"]["_email_recipients"] == ["old@example.com"]
 
 
 def test_deleted_schedule_still_executes_from_snapshots(monkeypatch, session_factory):
-    schedule_id, run_id = _seed(session_factory)
+    schedule_id, run_id = _seed(
+        session_factory,
+        recipients=["old@example.com"],
+    )
     captured = {}
     with session_factory() as db:
         db.delete(db.get(ReportSchedule, schedule_id))
@@ -356,12 +390,15 @@ def test_deleted_schedule_still_executes_from_snapshots(monkeypatch, session_fac
     )
     monkeypatch.setattr(
         report_execution,
-        "deliver_report",
-        lambda *args, **kwargs: captured.update(name=kwargs["schedule_name"]),
+        "send_report_email",
+        lambda **kwargs: captured.update(name=kwargs["schedule_name"]),
+        raising=False,
     )
 
     with session_factory() as db:
-        result = report_execution.execute_report_run(db, run_id)
+        report_execution.execute_report_run(db, run_id)
+    with session_factory() as db:
+        result = report_execution.deliver_report_run(db, run_id, now=NOW)
 
     assert result["status"] == "success"
     assert captured == {"format": "csv", "name": "Snapshot report"}

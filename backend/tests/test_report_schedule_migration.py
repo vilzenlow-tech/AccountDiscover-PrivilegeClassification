@@ -1,4 +1,4 @@
-"""Opt-in PostgreSQL parity coverage for scheduled-reporting migration 0016."""
+"""Opt-in PostgreSQL parity coverage for scheduled-reporting migrations."""
 from __future__ import annotations
 
 import os
@@ -67,6 +67,8 @@ RUN_COLUMNS = {
     "artifact_filename": (("string", 255), True, None),
     "error_detail": (("text",), True, None),
     "delivery_error": (("text",), True, None),
+    "delivery_status": (("string", 16), False, "not_requested"),
+    "delivery_started_at": (("datetime", True), True, None),
     "created_at": (("datetime", True), False, "now"),
 }
 
@@ -139,6 +141,8 @@ def _default_contract(default: str | None) -> str | None:
         return "csv"
     if "'pending'" in normalized:
         return "pending"
+    if "'not_requested'" in normalized:
+        return "not_requested"
     if normalized in {"true", "1"}:
         return "true"
     raise AssertionError(f"unexpected PostgreSQL default: {default!r}")
@@ -182,6 +186,10 @@ def _assert_schema_contract(engine: Engine) -> None:
         "ix_report_schedules_next_run_at": (("next_run_at",), False),
     }
     assert _explicit_indexes(inspector, "report_runs") == {
+        "ix_report_runs_delivery_recovery": (
+            ("status", "delivery_status", "delivery_started_at"),
+            False,
+        ),
         "ix_report_runs_schedule_id": (("schedule_id",), False),
         "ix_report_runs_status": (("status",), False),
     }
@@ -238,6 +246,8 @@ def _assert_orm_roundtrip_and_set_null(engine: Engine) -> None:
             artifact_filename="lifecycle-2026-08.xlsx.gz",
             error_detail="retained generation note",
             delivery_error="smtp unavailable",
+            delivery_status="failed",
+            delivery_started_at=t0 + timedelta(minutes=3),
         )
         defaults_run = ReportRun(
             schedule_id=defaults_schedule.id,
@@ -299,6 +309,8 @@ def _assert_orm_roundtrip_and_set_null(engine: Engine) -> None:
             "artifact_filename": loaded_run.artifact_filename,
             "error_detail": loaded_run.error_detail,
             "delivery_error": loaded_run.delivery_error,
+            "delivery_status": loaded_run.delivery_status,
+            "delivery_started_at": loaded_run.delivery_started_at,
         } == {
             "schedule_id": schedule.id,
             "report_type": ReportType.account_lifecycle,
@@ -314,6 +326,8 @@ def _assert_orm_roundtrip_and_set_null(engine: Engine) -> None:
             "artifact_filename": "lifecycle-2026-08.xlsx.gz",
             "error_detail": "retained generation note",
             "delivery_error": "smtp unavailable",
+            "delivery_status": "failed",
+            "delivery_started_at": t0 + timedelta(minutes=3),
         }
         assert loaded_run.created_at.tzinfo is not None
         assert {
@@ -339,7 +353,13 @@ def _assert_orm_roundtrip_and_set_null(engine: Engine) -> None:
         }
         assert loaded_defaults_schedule.created_at.tzinfo is not None
         assert loaded_defaults_schedule.updated_at.tzinfo is not None
-        assert (loaded_defaults_run.parameters, loaded_defaults_run.status) == ({}, "pending")
+        assert (
+            loaded_defaults_run.parameters,
+            loaded_defaults_run.status,
+            loaded_defaults_run.delivery_status,
+            loaded_defaults_run.delivery_started_at,
+            loaded_defaults_run.delivery_error,
+        ) == ({}, "pending", "not_requested", None, None)
         assert loaded_defaults_run.created_at.tzinfo is not None
 
         session.delete(loaded_schedule)
@@ -351,7 +371,7 @@ def _assert_orm_roundtrip_and_set_null(engine: Engine) -> None:
 
 
 @pytest.mark.integration
-def test_0016_schema_matches_orm_and_downgrade_reupgrade_is_safe(
+def test_0017_upgrades_applied_0016_and_downgrade_reupgrade_is_safe(
     report_migration_database_url: str,
 ):
     database_url = report_migration_database_url
@@ -367,10 +387,49 @@ def test_0016_schema_matches_orm_and_downgrade_reupgrade_is_safe(
         finally:
             engine.dispose()
 
+        _run_alembic(database_url, "upgrade", "0016")
+        existing_run_id = uuid.uuid4()
+        engine = create_engine(database_url)
+        try:
+            inspector = inspect(engine)
+            run_columns = {column["name"] for column in inspector.get_columns("report_runs")}
+            assert "delivery_status" not in run_columns
+            assert "delivery_started_at" not in run_columns
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO report_runs (
+                            id, report_type, parameters, window_start, window_end
+                        ) VALUES (
+                            :id, 'account_lifecycle', CAST(:parameters AS JSONB),
+                            :window_start, :window_end
+                        )
+                        """
+                    ),
+                    {
+                        "id": existing_run_id,
+                        "parameters": "{}",
+                        "window_start": datetime(2026, 7, 1, tzinfo=UTC),
+                        "window_end": datetime(2026, 8, 1, tzinfo=UTC),
+                    },
+                )
+        finally:
+            engine.dispose()
+
         _run_alembic(database_url, "upgrade", "head")
         engine = create_engine(database_url)
         try:
             _assert_schema_contract(engine)
+            with engine.connect() as connection:
+                migrated_delivery = connection.execute(
+                    text(
+                        "SELECT delivery_status, delivery_started_at "
+                        "FROM report_runs WHERE id = :id"
+                    ),
+                    {"id": existing_run_id},
+                ).one()
+            assert migrated_delivery == ("not_requested", None)
             _assert_orm_roundtrip_and_set_null(engine)
         finally:
             engine.dispose()

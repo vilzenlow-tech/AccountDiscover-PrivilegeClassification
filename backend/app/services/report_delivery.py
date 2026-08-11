@@ -6,6 +6,7 @@ import gzip
 import smtplib
 import ssl
 import unicodedata
+import uuid
 from email.headerregistry import Address
 from email.message import EmailMessage
 from typing import Any
@@ -153,6 +154,7 @@ def _send_email(
     body: str,
     attachment: bytes,
     filename: str,
+    message_id: str,
 ) -> None:
     try:
         settings = get_settings()
@@ -181,6 +183,7 @@ def _send_email(
         # Envelope recipients are explicit and never copied into visible headers.
         message["To"] = sender
         message["Subject"] = subject
+        message["Message-ID"] = message_id
         message.set_content(body)
         message.add_attachment(
             payload,
@@ -220,10 +223,18 @@ def _send_email(
         raise _failure(_DELIVERY_FAILED, category="delivery", exc=exc) from None
 
 
-def deliver_report(
+def email_delivery_requested(parameters: Any) -> bool:
+    """Return whether a frozen run requested any email delivery."""
+    if type(parameters) is not dict:
+        return False
+    recipients = parameters.get("_email_recipients")
+    return recipients is not None and recipients != []
+
+
+def stage_report_notification(
     db: Session, *, run, schedule_name: str, artifact
-) -> str | None:
-    """Add the ready notification, then attempt optional nonfatal email."""
+) -> None:
+    """Add the in-app ready notification without external side effects."""
     safe_name = _header_text(schedule_name, fallback="Ad-hoc report", limit=220)
     safe_filename = _filename(artifact.filename)
     coverage = artifact.coverage if type(artifact.coverage) is dict else {}
@@ -241,6 +252,14 @@ def deliver_report(
         )
     )
 
+
+def _message_id(run_id: Any) -> str:
+    stable_id = uuid.UUID(str(run_id)).hex
+    return f"<report-run-{stable_id}@adpct.invalid>"
+
+
+def send_report_email(*, run, schedule_name: str, artifact=None) -> str | None:
+    """Attempt email from a durable run snapshot without touching the database."""
     parameters = run.parameters if type(run.parameters) is dict else {}
     try:
         recipients = _normalize_recipients(parameters.get("_email_recipients"))
@@ -260,18 +279,33 @@ def deliver_report(
     if not configured:
         return _MISSING_SMTP
 
+    if artifact is None:
+        row_count = run.row_count or 0
+        coverage = (
+            run.coverage_snapshot if type(run.coverage_snapshot) is dict else {}
+        )
+        attachment = run.artifact_gzip
+        safe_filename = _filename(run.artifact_filename)
+    else:
+        row_count = len(artifact.rows)
+        coverage = artifact.coverage if type(artifact.coverage) is dict else {}
+        attachment = artifact.gzipped
+        safe_filename = _filename(artifact.filename)
+    safe_name = _header_text(schedule_name, fallback="Ad-hoc report", limit=220)
+
     try:
         _send_email(
             recipients,
             subject=f"[ADPCT] {safe_name}",
             body=(
-                f"{len(artifact.rows)} rows for window "
+                f"{row_count} rows for window "
                 f"{run.window_start.isoformat()} to {run.window_end.isoformat()}.\n"
                 f"Coverage {coverage.get('coverage_pct', 0)}% of "
                 f"{coverage.get('assets_total', 0)} assets."
             ),
-            attachment=artifact.gzipped,
+            attachment=attachment,
             filename=safe_filename,
+            message_id=_message_id(run.id),
         )
         return None
     except _EmailSendFailure as exc:
@@ -289,3 +323,20 @@ def deliver_report(
             error_type=type(exc).__name__,
         )
         return _DELIVERY_FAILED
+
+
+def deliver_report(
+    db: Session, *, run, schedule_name: str, artifact
+) -> str | None:
+    """Compatibility wrapper for callers that still combine staging and email."""
+    stage_report_notification(
+        db,
+        run=run,
+        schedule_name=schedule_name,
+        artifact=artifact,
+    )
+    return send_report_email(
+        run=run,
+        schedule_name=schedule_name,
+        artifact=artifact,
+    )
