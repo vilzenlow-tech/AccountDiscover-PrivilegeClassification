@@ -230,17 +230,22 @@ def _starts_spreadsheet_formula(value: str) -> bool:
     return False
 
 
+def _is_xml_legal(codepoint: int) -> bool:
+    return (
+        codepoint in {0x09, 0x0A, 0x0D}
+        or 0x20 <= codepoint <= 0xD7FF
+        or 0xE000 <= codepoint <= 0xFFFD
+        or 0x10000 <= codepoint <= 0x10FFFF
+    )
+
+
 def _visible_xml_safe(value: str) -> str:
     result: list[str] = []
     for character in value:
         codepoint = ord(character)
-        xml_legal = (
-            codepoint in {0x09, 0x0A, 0x0D}
-            or 0x20 <= codepoint <= 0xD7FF
-            or 0xE000 <= codepoint <= 0xFFFD
-            or 0x10000 <= codepoint <= 0x10FFFF
-        )
-        if xml_legal:
+        if character == "\\":
+            result.append("\\\\")
+        elif _is_xml_legal(codepoint):
             result.append(character)
         elif codepoint <= 0xFF:
             result.append(f"\\x{codepoint:02X}")
@@ -273,22 +278,85 @@ def _enforce_raw_size(raw: bytes) -> bytes:
     return raw
 
 
+def _raise_raw_size_limit() -> None:
+    raise ReportSizeLimitExceeded(
+        f"report artifact exceeds maximum raw size of {MAX_RAW_ARTIFACT_BYTES} bytes"
+    )
+
+
+def _safe_value_utf8_size(value: Any, remaining: int) -> int:
+    if not isinstance(value, str):
+        value = "" if value is None else str(value)
+    if len(value) > remaining:
+        _raise_raw_size_limit()
+
+    size = 1 if _starts_spreadsheet_formula(value) else 0
+    for character in value:
+        codepoint = ord(character)
+        if character == "\\":
+            size += 2
+        elif not _is_xml_legal(codepoint):
+            size += 4 if codepoint <= 0xFF else 6
+        elif codepoint <= 0x7F:
+            size += 1
+        elif codepoint <= 0x7FF:
+            size += 2
+        elif codepoint <= 0xFFFF:
+            size += 3
+        else:
+            size += 4
+        if size > remaining:
+            _raise_raw_size_limit()
+    return size
+
+
+def _preflight_row_payload(values, total: int) -> int:
+    row_size = len(LIFECYCLE_COLUMNS)
+    if total + row_size > MAX_RAW_ARTIFACT_BYTES:
+        _raise_raw_size_limit()
+    for value in values:
+        row_size += _safe_value_utf8_size(
+            value, MAX_RAW_ARTIFACT_BYTES - total - row_size
+        )
+    return total + row_size
+
+
+def _preflight_raw_payload(rows: list[dict]) -> None:
+    total = _preflight_row_payload(LIFECYCLE_COLUMNS, 0)
+    for row in rows:
+        values = (row.get(column, "") for column in LIFECYCLE_COLUMNS)
+        total = _preflight_row_payload(values, total)
+
+
+class _LimitedBytesIO(io.BytesIO):
+    def write(self, data: bytes) -> int:
+        if self.tell() + len(data) > MAX_RAW_ARTIFACT_BYTES:
+            _raise_raw_size_limit()
+        return super().write(data)
+
+
 def _render_csv(rows: list[dict]) -> bytes:
-    buffer = io.StringIO(newline="")
+    buffer = _LimitedBytesIO()
+    text_stream = io.TextIOWrapper(
+        buffer, encoding="utf-8", newline="", write_through=True
+    )
     writer = csv.DictWriter(
-        buffer,
+        text_stream,
         fieldnames=list(LIFECYCLE_COLUMNS),
         lineterminator="\n",
     )
-    writer.writeheader()
-    for row in rows:
-        writer.writerow(
-            {
-                column: _safe_spreadsheet_value(row.get(column, ""))
-                for column in LIFECYCLE_COLUMNS
-            }
-        )
-    return buffer.getvalue().encode("utf-8")
+    try:
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(
+                {
+                    column: _safe_spreadsheet_value(row.get(column, ""))
+                    for column in LIFECYCLE_COLUMNS
+                }
+            )
+    finally:
+        text_stream.detach()
+    return buffer.getvalue()
 
 
 def _xlsx_value(value: Any) -> Any:
@@ -345,7 +413,7 @@ def _render_xlsx(rows: list[dict]) -> bytes:
             row_cells.append(cell)
         sheet.append(row_cells)
 
-    buffer = io.BytesIO()
+    buffer = _LimitedBytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
 
@@ -353,6 +421,7 @@ def _render_xlsx(rows: list[dict]) -> bytes:
 def render_rows(rows: list[dict], fmt: str) -> tuple[bytes, str]:
     """Render rows; unknown formats fall back to CSV without failing a scheduled run."""
     _enforce_row_limit(rows)
+    _preflight_raw_payload(rows)
     if fmt == "xlsx":
         return _enforce_raw_size(_render_xlsx(rows)), "xlsx"
     return _enforce_raw_size(_render_csv(rows)), "csv"

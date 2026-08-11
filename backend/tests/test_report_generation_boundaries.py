@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import gzip
+import io
 import os
 import subprocess
 import sys
@@ -235,6 +237,123 @@ def test_gzip_bytes_are_deterministic_with_zero_mtime():
     assert first == second
     assert first[4:8] == b"\x00\x00\x00\x00"
     assert gzip.decompress(first) == raw
+
+
+def _rendered_account_name(source: str, fmt: str) -> str:
+    raw, _ = reports.render_rows([{"account_name": source}], fmt)
+    if fmt == "csv":
+        return next(csv.DictReader(io.StringIO(raw.decode("utf-8"))))["account_name"]
+    sheet = openpyxl.load_workbook(io.BytesIO(raw))["Lifecycle"]
+    return sheet.cell(row=2, column=7).value
+
+
+@pytest.mark.parametrize("fmt", ["csv", "xlsx"])
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("\x00", r"\x00"),
+        (r"\x00", r"\\x00"),
+        ("\ud800", r"\uD800"),
+        (r"\uD800", r"\\uD800"),
+        ("\\", r"\\"),
+        ("left\\right\x0btrail\\x0B", r"left\\right\x0Btrail\\x0B"),
+        ("\x00=1+1", r"'\x00=1+1"),
+        (r"\x00=1+1", r"\\x00=1+1"),
+    ],
+)
+def test_visible_audit_encoding_is_injective_for_controls_and_backslashes(
+    fmt, source, expected
+):
+    assert _rendered_account_name(source, fmt) == expected
+
+
+@pytest.mark.parametrize(
+    ("fmt", "renderer_name"),
+    [("csv", "_render_csv"), ("xlsx", "_render_xlsx")],
+)
+def test_giant_field_is_rejected_before_renderer_construction(
+    monkeypatch, fmt, renderer_name
+):
+    monkeypatch.setattr(reports, "MAX_RAW_ARTIFACT_BYTES", 256)
+
+    def renderer_must_not_start(_rows):
+        raise AssertionError("renderer construction started before preflight")
+
+    monkeypatch.setattr(reports, renderer_name, renderer_must_not_start)
+
+    with pytest.raises(
+        reports.ReportSizeLimitExceeded,
+        match="^report artifact exceeds maximum raw size of 256 bytes$",
+    ):
+        reports.render_rows([{"account_name": "A" * 2_000_000}], fmt)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "renderer_name"),
+    [("csv", "_render_csv"), ("xlsx", "_render_xlsx")],
+)
+def test_cumulative_small_rows_are_rejected_before_renderer_construction(
+    monkeypatch, fmt, renderer_name
+):
+    monkeypatch.setattr(reports, "MAX_RAW_ARTIFACT_BYTES", 4_096)
+
+    def renderer_must_not_start(_rows):
+        raise AssertionError("renderer construction started before cumulative preflight")
+
+    monkeypatch.setattr(reports, renderer_name, renderer_must_not_start)
+    rows = [{"account_name": "A"} for _ in range(256)]
+
+    with pytest.raises(reports.ReportSizeLimitExceeded):
+        reports.render_rows(rows, fmt)
+
+
+def test_csv_output_sink_aborts_during_writer_construction(monkeypatch):
+    monkeypatch.setattr(reports, "MAX_RAW_ARTIFACT_BYTES", 1_024)
+    continued_after_write = False
+
+    class OversizedWriter:
+        def __init__(self, target, **_kwargs):
+            self.target = target
+
+        def writeheader(self):
+            nonlocal continued_after_write
+            self.target.write("X" * 2_048)
+            continued_after_write = True
+
+        def writerow(self, _row):
+            raise AssertionError("row writing should not follow an oversized header")
+
+    monkeypatch.setattr(reports.csv, "DictWriter", OversizedWriter)
+
+    with pytest.raises(reports.ReportSizeLimitExceeded):
+        reports.render_rows([], "csv")
+
+    assert continued_after_write is False
+
+
+def test_xlsx_output_sink_aborts_during_workbook_save(monkeypatch):
+    monkeypatch.setattr(reports, "MAX_RAW_ARTIFACT_BYTES", 1_024)
+    continued_after_write = False
+    real_workbook = openpyxl.Workbook
+
+    class OversizedWorkbook:
+        def __init__(self):
+            self.workbook = real_workbook()
+
+        def __getattr__(self, name):
+            return getattr(self.workbook, name)
+
+        def save(self, target):
+            nonlocal continued_after_write
+            target.write(b"X" * 2_048)
+            continued_after_write = True
+
+    monkeypatch.setattr(openpyxl, "Workbook", lambda **_kwargs: OversizedWorkbook())
+
+    with pytest.raises(reports.ReportSizeLimitExceeded):
+        reports.render_rows([], "xlsx")
+
+    assert continued_after_write is False
 
 
 def _run_alembic(database_url: str, *args: str) -> None:
