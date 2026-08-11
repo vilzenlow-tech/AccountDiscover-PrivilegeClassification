@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ExpectedAccountRule } from '../../api/types'
 
@@ -52,7 +52,13 @@ import {
 const testProcess = (globalThis as typeof globalThis & {
   process: { env: Record<string, string | undefined> }
 }).process
-testProcess.env.TZ = 'Asia/Kuala_Lumpur'
+const originalTestTimezone = testProcess.env.TZ
+
+beforeAll(() => { testProcess.env.TZ = 'Asia/Kuala_Lumpur' })
+afterAll(() => {
+  if (originalTestTimezone === undefined) delete testProcess.env.TZ
+  else testProcess.env.TZ = originalTestTimezone
+})
 
 const rule: ExpectedAccountRule = {
   id: 'rule-tag',
@@ -239,6 +245,22 @@ describe('expected-account page model', () => {
     expect(next.form).toEqual(INITIAL_EXPECTED_ACCOUNTS_STATE.form)
     expect(next.confirmingRuleId).toBeNull()
     expect(next.successMessage).toBe('Created expected-account rule Temporary services.')
+    expect(expectedAccountsReducer(next, {
+      type: 'set_field', field: 'name', value: 'New intent',
+    }).successMessage).toBeNull()
+  })
+
+  it('announces deactivation while clearing the armed row', () => {
+    const armed = expectedAccountsReducer(INITIAL_EXPECTED_ACCOUNTS_STATE, {
+      type: 'request_deactivation', ruleId: 'rule-tag',
+    })
+
+    const next = expectedAccountsReducer(armed, {
+      type: 'deactivation_succeeded', ruleName: 'Production services',
+    })
+
+    expect(next.confirmingRuleId).toBeNull()
+    expect(next.successMessage).toBe('Deactivated expected-account rule Production services.')
   })
 
   it.each([
@@ -308,7 +330,7 @@ describe('expected-account page model', () => {
     expect(deactivated).not.toHaveBeenCalled()
     expect(failures).toEqual([
       null, { kind: 'create', identity: 'Rule' },
-      null, { kind: 'deactivate', identity: 'Production services' },
+      null, { kind: 'deactivate', identity: 'Production services', id: 'rule-tag' },
     ])
   })
 
@@ -325,7 +347,7 @@ describe('expected-account page model', () => {
     await controller.deactivate(trigger, { id: 'rule-tag', name: 'Production services' })
 
     expect(trigger).toHaveBeenCalledWith('rule-tag')
-    expect(deactivated).toHaveBeenCalledWith('rule-tag')
+    expect(deactivated).toHaveBeenCalledWith('rule-tag', 'Production services')
     expect(controller.getActiveOperation()).toBeNull()
   })
 })

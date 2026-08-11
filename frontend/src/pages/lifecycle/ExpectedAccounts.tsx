@@ -36,6 +36,9 @@ import {
   type SupportedExpectedAccountScope,
 } from './expectedAccountsModel'
 import ExpectedAccountRuleForm from './ExpectedAccountRuleForm'
+import { useExpectedAccountsNow } from './expectedAccountsExpiryClock'
+
+const EMPTY_RULES: ExpectedAccountRule[] = []
 
 export default function ExpectedAccounts() {
   const can = useCan()
@@ -46,6 +49,8 @@ export default function ExpectedAccounts() {
   const query = useGetExpectedAccountsQuery(expectedAccountsQuery(state.offset), { skip: !canView })
   const [createRule, createState] = useCreateExpectedAccountMutation()
   const [deactivateRule, deactivateState] = useDeactivateExpectedAccountMutation()
+  const currentRows = query.currentData?.items ?? EMPTY_RULES
+  const effectiveNow = useExpectedAccountsNow(currentRows)
   const mutationRule = query.currentData?.items.find(
     (candidate) => candidate.id === deactivateState.originalArgs,
   )
@@ -57,30 +62,40 @@ export default function ExpectedAccounts() {
   const initialFailure: ExpectedAccountFailure | null = createState.error && createState.originalArgs
     ? { kind: 'create', identity: createState.originalArgs.name }
     : deactivateState.error && mutationRule
-      ? { kind: 'deactivate', identity: mutationRule.name }
+      ? { kind: 'deactivate', identity: mutationRule.name, id: mutationRule.id }
       : null
   const [operation, setOperation] = useState<ExpectedAccountOperation | null>(initialOperation)
   const [failure, setFailure] = useState<ExpectedAccountFailure | null>(initialFailure)
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  const successStatusRef = useRef<HTMLDivElement | null>(null)
   const deactivateTriggerRegions = useRef(new Map<string, HTMLSpanElement>())
-  const restoreFocusRuleId = useRef<string | null>(null)
+  const [restoreFocusRuleId, setRestoreFocusRuleId] = useState<string | null>(null)
   const controller = useMemo(() => createExpectedAccountMutationController({
     onOperationChange: setOperation,
-    onFailureChange: setFailure,
+    onFailureChange: (nextFailure) => {
+      setFailure(nextFailure)
+      if (nextFailure?.kind === 'deactivate') {
+        setRestoreFocusRuleId(nextFailure.id)
+        dispatch({ type: 'cancel_deactivation' })
+      }
+    },
     onCreateSuccess: (ruleName) => dispatch({ type: 'create_succeeded', ruleName }),
-    onDeactivateSuccess: () => dispatch({ type: 'cancel_deactivation' }),
+    onDeactivateSuccess: (_id, ruleName) => dispatch({ type: 'deactivation_succeeded', ruleName }),
   }), [])
 
   useEffect(() => {
+    if (state.successMessage) {
+      successStatusRef.current?.focus()
+      return
+    }
     if (state.confirmingRuleId) {
       dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
       return
     }
-    const ruleId = restoreFocusRuleId.current
+    const ruleId = restoreFocusRuleId
     if (!ruleId) return
     deactivateTriggerRegions.current.get(ruleId)?.querySelector<HTMLButtonElement>('button')?.focus()
-    restoreFocusRuleId.current = null
-  }, [state.confirmingRuleId, failure])
+  }, [state.confirmingRuleId, state.successMessage, failure, restoreFocusRuleId])
 
   if (!canView) {
     return (
@@ -101,7 +116,7 @@ export default function ExpectedAccounts() {
     return <LoadingPanel label="Loading expected-account rules for this page" />
   }
 
-  const rows = query.currentData?.items ?? []
+  const rows = currentRows
   const total = query.currentData?.total ?? 0
   const busy = operation !== null || createState.isLoading || deactivateState.isLoading || query.isFetching
   const createFailure = failure?.kind === 'create'
@@ -119,6 +134,7 @@ export default function ExpectedAccounts() {
     createState.reset?.()
     deactivateState.reset?.()
     setFailure(null)
+    setRestoreFocusRuleId(null)
   }
 
   const dispatchNewIntent = (action: ExpectedAccountsAction) => {
@@ -148,13 +164,12 @@ export default function ExpectedAccounts() {
 
   const cancelDeactivation = (ruleId: string) => {
     clearMutationFeedback()
-    restoreFocusRuleId.current = ruleId
+    setRestoreFocusRuleId(ruleId)
     dispatch({ type: 'cancel_deactivation' })
   }
 
   const confirmDeactivation = (row: ExpectedAccountRule) => {
     clearMutationFeedback()
-    restoreFocusRuleId.current = row.id
     void controller.deactivate(deactivateRule, row)
   }
 
@@ -186,7 +201,7 @@ export default function ExpectedAccounts() {
     },
     {
       key: 'active', header: 'Status', render: (row) => {
-        const effectiveStatus = expectedAccountEffectiveStatus(row)
+        const effectiveStatus = expectedAccountEffectiveStatus(row, effectiveNow)
         const presentation = {
           active: { label: 'Active', tone: 'green' },
           expired: { label: 'Expired', tone: 'amber' },
@@ -267,11 +282,17 @@ export default function ExpectedAccounts() {
         preferred because an unexpiring rule suppresses matching reviews indefinitely.
       </InlineAlert>
 
-      {state.successMessage ? (
-        <div role="status" aria-live="polite" className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
-          {state.successMessage}
-        </div>
-      ) : null}
+      <div
+        ref={successStatusRef}
+        role="status"
+        aria-live="polite"
+        tabIndex={-1}
+        className={state.successMessage
+          ? 'rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 outline-none focus:ring-2 focus:ring-emerald-300'
+          : 'sr-only'}
+      >
+        {state.successMessage ?? ''}
+      </div>
 
       {canCreate ? (
         <DataPanel

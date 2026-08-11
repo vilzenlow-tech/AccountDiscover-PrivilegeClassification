@@ -57,6 +57,7 @@ export type ExpectedAccountsAction =
   | { type: 'set_errors'; errors: ExpectedAccountFormErrors }
   | { type: 'reset_form' }
   | { type: 'create_succeeded'; ruleName: string }
+  | { type: 'deactivation_succeeded'; ruleName: string }
   | { type: 'previous_page' }
   | { type: 'next_page'; total: number }
   | { type: 'request_deactivation'; ruleId: string }
@@ -103,6 +104,12 @@ export function expectedAccountsReducer(
         confirmingRuleId: null,
         successMessage: `Created expected-account rule ${action.ruleName}.`,
       }
+    case 'deactivation_succeeded':
+      return {
+        ...state,
+        confirmingRuleId: null,
+        successMessage: `Deactivated expected-account rule ${action.ruleName}.`,
+      }
     case 'previous_page':
       return {
         ...state,
@@ -122,7 +129,7 @@ export function expectedAccountsReducer(
     case 'request_deactivation':
       return { ...state, confirmingRuleId: action.ruleId, successMessage: null }
     case 'cancel_deactivation':
-      return { ...state, confirmingRuleId: null }
+      return { ...state, confirmingRuleId: null, successMessage: null }
   }
 }
 
@@ -258,7 +265,9 @@ export function expectedAccountEffectiveStatus(
 }
 
 export type ExpectedAccountOperation = { kind: 'create' } | { kind: 'deactivate'; id: string }
-export type ExpectedAccountFailure = { kind: 'create' | 'deactivate'; identity: string }
+export type ExpectedAccountFailure =
+  | { kind: 'create'; identity: string }
+  | { kind: 'deactivate'; identity: string; id: string }
 
 type CreateTrigger = (
   payload: ExpectedAccountRuleCreate,
@@ -269,7 +278,7 @@ export function createExpectedAccountMutationController(callbacks: {
   onOperationChange: (operation: ExpectedAccountOperation | null) => void
   onFailureChange: (failure: ExpectedAccountFailure | null) => void
   onCreateSuccess: (ruleName: string) => void
-  onDeactivateSuccess: (id: string) => void
+  onDeactivateSuccess: (id: string, ruleName: string) => void
 }) {
   let activeOperation: ExpectedAccountOperation | null = null
 
@@ -287,7 +296,9 @@ export function createExpectedAccountMutationController(callbacks: {
       await request()
       onSuccess()
     } catch {
-      callbacks.onFailureChange({ kind: operation.kind, identity })
+      callbacks.onFailureChange(operation.kind === 'deactivate'
+        ? { kind: 'deactivate', identity, id: operation.id }
+        : { kind: 'create', identity })
     } finally {
       activeOperation = null
       callbacks.onOperationChange(null)
@@ -302,7 +313,7 @@ export function createExpectedAccountMutationController(callbacks: {
     ),
     deactivate: (trigger: DeactivateTrigger, rule: { id: string; name: string }) => run(
       { kind: 'deactivate', id: rule.id }, rule.name, () => trigger(rule.id).unwrap(),
-      () => callbacks.onDeactivateSuccess(rule.id),
+      () => callbacks.onDeactivateSuccess(rule.id, rule.name),
     ),
   }
 }

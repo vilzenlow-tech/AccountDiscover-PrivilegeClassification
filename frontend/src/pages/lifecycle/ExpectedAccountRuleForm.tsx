@@ -70,6 +70,8 @@ export default function ExpectedAccountRuleForm({
               value={state.form.name}
               onChange={(event) => onFieldChange('name', event.target.value)}
               placeholder="Backup service accounts"
+              required
+              aria-required="true"
               {...errorAttributes('name', state.errors.name)}
             />
             <FieldError field="name" errors={state.errors} />
@@ -80,6 +82,8 @@ export default function ExpectedAccountRuleForm({
               value={state.form.glob}
               onChange={(event) => onFieldChange('glob', event.target.value)}
               placeholder="svc_*"
+              required
+              aria-required="true"
               {...errorAttributes('glob', state.errors.glob)}
             />
             <FieldError field="glob" errors={state.errors} />
@@ -90,6 +94,7 @@ export default function ExpectedAccountRuleForm({
               value={state.form.scope}
               options={SCOPE_OPTIONS}
               onChange={(value) => onScopeChange(value as SupportedExpectedAccountScope)}
+              required
             />
           </Field>
           <ScopeTargetFields state={state} onFieldChange={onFieldChange} />
@@ -99,6 +104,8 @@ export default function ExpectedAccountRuleForm({
               value={state.form.approvedBy}
               onChange={(event) => onFieldChange('approvedBy', event.target.value)}
               placeholder="ciso@example.com"
+              required
+              aria-required="true"
               {...errorAttributes('approvedBy', state.errors.approvedBy)}
             />
             <FieldError field="approvedBy" errors={state.errors} />
@@ -146,6 +153,7 @@ function ScopeTargetFields({
           options={PLATFORM_OPTIONS}
           onChange={(value) => onFieldChange('platform', value)}
           error={state.errors.platform}
+          required
         />
         <FieldError field="platform" errors={state.errors} />
       </Field>
@@ -159,6 +167,8 @@ function ScopeTargetFields({
           value={state.form.assetId}
           onChange={(event) => onFieldChange('assetId', event.target.value)}
           placeholder="123e4567-e89b-12d3-a456-426614174000"
+          required
+          aria-required="true"
           {...errorAttributes('assetId', state.errors.assetId)}
         />
         <FieldError field="assetId" errors={state.errors} />
@@ -174,6 +184,8 @@ function ScopeTargetFields({
             value={state.form.tagKey}
             onChange={(event) => onFieldChange('tagKey', event.target.value)}
             placeholder="environment"
+            required
+            aria-required="true"
             {...errorAttributes('tagKey', state.errors.tagKey)}
           />
           <FieldError field="tagKey" errors={state.errors} />
@@ -184,6 +196,8 @@ function ScopeTargetFields({
             value={state.form.tagValue}
             onChange={(event) => onFieldChange('tagValue', event.target.value)}
             placeholder="production"
+            required
+            aria-required="true"
             {...errorAttributes('tagValue', state.errors.tagValue)}
           />
           <FieldError field="tagValue" errors={state.errors} />
@@ -201,6 +215,7 @@ function AccessibleSelect({
   onChange,
   placeholder,
   error,
+  required,
 }: {
   id: string
   value: string
@@ -208,12 +223,15 @@ function AccessibleSelect({
   onChange: (value: string) => void
   placeholder?: string
   error?: string
+  required?: boolean
 }) {
   return (
     <select
       id={id}
       value={value}
       onChange={(event) => onChange(event.target.value)}
+      required={required}
+      aria-required={required ? 'true' : undefined}
       className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
       {...errorAttributes(id.replace(/^expected-/, ''), error)}
     >

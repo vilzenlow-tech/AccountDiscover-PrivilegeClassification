@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ExpectedAccountRule } from '../../api/types'
 
 const mocks = vi.hoisted(() => ({
   roles: ['admin'] as string[],
@@ -36,12 +38,22 @@ vi.mock('../../app/rbac', async (importOriginal) => {
 import ExpectedAccounts from './ExpectedAccounts'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const testProcess = (globalThis as typeof globalThis & {
+  process: { env: Record<string, string | undefined> }
+}).process
+const originalTestTimezone = testProcess.env.TZ
 
-const rule = {
+beforeAll(() => { testProcess.env.TZ = 'Asia/Kuala_Lumpur' })
+afterAll(() => {
+  if (originalTestTimezone === undefined) delete testProcess.env.TZ
+  else testProcess.env.TZ = originalTestTimezone
+})
+
+const rule: ExpectedAccountRule = {
   id: 'rule-tag',
   name: 'Production services',
   description: null,
-  scope: 'tag' as const,
+  scope: 'tag',
   target: { key: ' environment ', value: ' production ' },
   account_name_glob: 'svc_*',
   match_principal_types: null,
@@ -60,8 +72,8 @@ function resetMutationState(target: Record<string, unknown>) {
   delete target.isLoading
 }
 
-function ready(total = 201) {
-  const page = { items: [rule], total, limit: 100, offset: 0 }
+function ready(total = 201, items: ExpectedAccountRule[] = [rule]) {
+  const page = { items, total, limit: 100, offset: 0 }
   mocks.rules = {
     data: page,
     currentData: page,
@@ -195,6 +207,99 @@ describe('ExpectedAccounts interactions', () => {
       .toContain('asset UUID')
   })
 
+  it('marks base and conditional required controls with native and ARIA semantics', async () => {
+    await mount()
+    for (const id of [
+      'expected-rule-name', 'expected-account-glob', 'expected-scope', 'expected-approved-by',
+    ]) {
+      const control = container.querySelector<HTMLInputElement | HTMLSelectElement>(`#${id}`)!
+      expect(control.required).toBe(true)
+      expect(control.getAttribute('aria-required')).toBe('true')
+    }
+    expect(input('expected-expires-at').required).toBe(false)
+
+    await setSelect('expected-scope', 'platform')
+    const platform = container.querySelector<HTMLSelectElement>('#expected-platform')!
+    expect(platform.required).toBe(true)
+    expect(platform.getAttribute('aria-required')).toBe('true')
+    await setSelect('expected-scope', 'asset')
+    expect(input('expected-asset-id').required).toBe(true)
+    expect(input('expected-asset-id').getAttribute('aria-required')).toBe('true')
+    await setSelect('expected-scope', 'tag')
+    expect(input('expected-tag-key').required).toBe(true)
+    expect(input('expected-tag-key').getAttribute('aria-required')).toBe('true')
+    expect(input('expected-tag-value').required).toBe(true)
+    expect(input('expected-tag-value').getAttribute('aria-required')).toBe('true')
+  })
+
+  it('rerenders an active rule as expired at the exact expiry boundary', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-08-20T01:29:59.000Z'))
+      ready(1, [{ ...rule, expires_at: '2026-08-20T01:30:00.000Z' }])
+      await mount()
+      expect(container.textContent).toContain('Active')
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+
+      expect(container.textContent).toContain('Expired')
+      expect([...container.querySelectorAll('span')].some((node) => node.textContent === 'Active')).toBe(false)
+    } finally {
+      if (root) await act(async () => root!.unmount())
+      root = undefined
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('caps and re-arms a future expiry beyond the browser timer limit', async () => {
+    vi.useFakeTimers()
+    try {
+      const start = new Date('2026-08-20T00:00:00.000Z').valueOf()
+      vi.setSystemTime(start)
+      ready(1, [{ ...rule, expires_at: new Date(start + 2_147_001_000).toISOString() }])
+      await mount()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_147_000_000) })
+      expect(container.textContent).toContain('Active')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(container.textContent).toContain('Expired')
+    } finally {
+      if (root) await act(async () => root!.unmount())
+      root = undefined
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('synchronizes the wall clock when refreshed rows arrive after their expiry', async () => {
+    vi.useFakeTimers()
+    try {
+      const start = new Date('2026-08-20T00:00:00.000Z').valueOf()
+      vi.setSystemTime(start)
+      ready(0, [])
+      await mount()
+      vi.setSystemTime(start + 2000)
+      const page = {
+        items: [{ ...rule, expires_at: new Date(start + 1000).toISOString() }],
+        total: 1,
+        limit: 100,
+        offset: 0,
+      }
+      mocks.rules = { ...mocks.rules, data: page, currentData: page }
+
+      await setInput('expected-rule-name', 'force current-data render')
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+      expect(container.textContent).toContain('Expired')
+    } finally {
+      if (root) await act(async () => root!.unmount())
+      root = undefined
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
   it('arms and cancels an accessible confirmation while restoring trigger focus', async () => {
     await mount()
     const trigger = button('Deactivate Production services')
@@ -210,7 +315,7 @@ describe('ExpectedAccounts interactions', () => {
     expect(document.activeElement).toBe(button('Deactivate Production services'))
   })
 
-  it('confirms DELETE, retains focus after failure, and supports a clean retry', async () => {
+  it('confirms DELETE, restores trigger focus after failure, and supports a clean retry', async () => {
     mocks.deactivateRule
       .mockReturnValueOnce({
         unwrap: async () => {
@@ -226,12 +331,31 @@ describe('ExpectedAccounts interactions', () => {
 
     expect(mocks.deactivateRule).toHaveBeenNthCalledWith(1, 'rule-tag')
     expect(container.textContent).toContain('Could not deactivate Production services')
-    expect(document.activeElement).toBe(button('Confirm deactivation'))
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(button('Deactivate Production services'))
 
+    await click(button('Deactivate Production services'))
     await click(button('Confirm deactivation'))
     expect(mocks.deactivateRule).toHaveBeenNthCalledWith(2, 'rule-tag')
     expect(container.querySelector('[role="alertdialog"]')).toBeNull()
     expect(container.textContent).not.toContain('Gateway unavailable')
+  })
+
+  it('announces successful deactivation and focuses the stable live region after invalidation', async () => {
+    mocks.deactivateRule.mockReturnValue({
+      unwrap: async () => {
+        const emptyPage = { items: [], total: 0, limit: 100, offset: 0 }
+        mocks.rules = { ...mocks.rules, data: emptyPage, currentData: emptyPage }
+      },
+    })
+    await mount()
+    await click(button('Deactivate Production services'))
+    await click(button('Confirm deactivation'))
+
+    const announcement = container.querySelector<HTMLElement>('[role="status"][aria-live="polite"]')
+    expect(announcement?.textContent).toContain('Deactivated expected-account rule Production services.')
+    expect(document.activeElement).toBe(announcement)
+    expect(container.textContent).not.toContain('Deactivate Production services')
   })
 
   it('clears mutation errors and armed confirmation on new intent, pagination, and refresh', async () => {
