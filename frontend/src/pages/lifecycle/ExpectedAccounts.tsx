@@ -1,11 +1,11 @@
-import { useMemo, useReducer, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 
 import {
   useCreateExpectedAccountMutation,
   useDeactivateExpectedAccountMutation,
   useGetExpectedAccountsQuery,
 } from '../../api/apiSlice'
-import type { ExpectedAccountRule, Platform } from '../../api/types'
+import type { ExpectedAccountRule } from '../../api/types'
 import { useCan } from '../../app/rbac'
 import {
   ActionButton,
@@ -13,12 +13,9 @@ import {
   DataPanel,
   DataTable,
   ErrorState,
-  Field,
   InlineAlert,
   LoadingPanel,
-  NativeSelect,
   PageFrame,
-  TextInput,
   apiErrorMessage,
   type Column,
 } from '../../components/ui'
@@ -27,27 +24,18 @@ import {
   INITIAL_EXPECTED_ACCOUNTS_STATE,
   buildExpectedAccountRuleCreate,
   createExpectedAccountMutationController,
+  expectedAccountEffectiveStatus,
   expectedAccountTargetSummary,
   expectedAccountsPageLabel,
   expectedAccountsQuery,
   expectedAccountsReducer,
   type ExpectedAccountFailure,
+  type ExpectedAccountForm,
   type ExpectedAccountOperation,
+  type ExpectedAccountsAction,
   type SupportedExpectedAccountScope,
 } from './expectedAccountsModel'
-
-const SCOPE_OPTIONS = [
-  { value: 'global', label: 'All assets' },
-  { value: 'platform', label: 'One platform' },
-  { value: 'asset', label: 'One asset' },
-  { value: 'tag', label: 'Assets with a tag' },
-]
-
-const PLATFORMS: Platform[] = [
-  'rhel', 'centos', 'ubuntu', 'sles', 'solaris', 'aix', 'hpux', 'windows',
-  'mysql', 'mssql', 'mongodb', 'oracle_db', 'postgresql', 'redis',
-]
-const PLATFORM_OPTIONS = PLATFORMS.map((platform) => ({ value: platform, label: platform }))
+import ExpectedAccountRuleForm from './ExpectedAccountRuleForm'
 
 export default function ExpectedAccounts() {
   const can = useCan()
@@ -73,12 +61,26 @@ export default function ExpectedAccounts() {
       : null
   const [operation, setOperation] = useState<ExpectedAccountOperation | null>(initialOperation)
   const [failure, setFailure] = useState<ExpectedAccountFailure | null>(initialFailure)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const deactivateTriggerRegions = useRef(new Map<string, HTMLSpanElement>())
+  const restoreFocusRuleId = useRef<string | null>(null)
   const controller = useMemo(() => createExpectedAccountMutationController({
     onOperationChange: setOperation,
     onFailureChange: setFailure,
-    onCreateSuccess: () => dispatch({ type: 'reset_form' }),
+    onCreateSuccess: (ruleName) => dispatch({ type: 'create_succeeded', ruleName }),
     onDeactivateSuccess: () => dispatch({ type: 'cancel_deactivation' }),
   }), [])
+
+  useEffect(() => {
+    if (state.confirmingRuleId) {
+      dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
+      return
+    }
+    const ruleId = restoreFocusRuleId.current
+    if (!ruleId) return
+    deactivateTriggerRegions.current.get(ruleId)?.querySelector<HTMLButtonElement>('button')?.focus()
+    restoreFocusRuleId.current = null
+  }, [state.confirmingRuleId, failure])
 
   if (!canView) {
     return (
@@ -113,11 +115,53 @@ export default function ExpectedAccounts() {
       ? { kind: 'deactivate' as const, identity: mutationRule.name }
       : null
 
+  const clearMutationFeedback = () => {
+    createState.reset?.()
+    deactivateState.reset?.()
+    setFailure(null)
+  }
+
+  const dispatchNewIntent = (action: ExpectedAccountsAction) => {
+    clearMutationFeedback()
+    dispatch(action)
+  }
+
+  const changeField = (field: keyof ExpectedAccountForm, value: string) => {
+    dispatchNewIntent({ type: 'set_field', field, value })
+  }
+
+  const changeScope = (value: SupportedExpectedAccountScope) => {
+    dispatchNewIntent({ type: 'set_scope', value })
+  }
+
   const submit = () => {
+    clearMutationFeedback()
     const result = buildExpectedAccountRuleCreate(state.form)
     dispatch({ type: 'set_errors', errors: result.errors })
     if (!result.payload || busy) return
     void controller.create(createRule, result.payload)
+  }
+
+  const armDeactivation = (ruleId: string) => {
+    dispatchNewIntent({ type: 'request_deactivation', ruleId })
+  }
+
+  const cancelDeactivation = (ruleId: string) => {
+    clearMutationFeedback()
+    restoreFocusRuleId.current = ruleId
+    dispatch({ type: 'cancel_deactivation' })
+  }
+
+  const confirmDeactivation = (row: ExpectedAccountRule) => {
+    clearMutationFeedback()
+    restoreFocusRuleId.current = row.id
+    void controller.deactivate(deactivateRule, row)
+  }
+
+  const refresh = () => {
+    clearMutationFeedback()
+    dispatch({ type: 'cancel_deactivation' })
+    query.refetch()
   }
 
   const columns: Column<ExpectedAccountRule>[] = [
@@ -129,7 +173,11 @@ export default function ExpectedAccounts() {
         </span>
       ),
     },
-    { key: 'target', header: 'Applies to', render: expectedAccountTargetSummary },
+    {
+      key: 'target', header: 'Applies to', render: (row) => (
+        <code className="whitespace-pre-wrap break-all text-xs">{expectedAccountTargetSummary(row)}</code>
+      ),
+    },
     { key: 'approved_by', header: 'Approved by', render: (row) => row.approved_by },
     {
       key: 'expires_at', header: 'Expires', render: (row) => row.expires_at
@@ -137,28 +185,46 @@ export default function ExpectedAccounts() {
         : <Badge tone="amber">Never</Badge>,
     },
     {
-      key: 'active', header: 'Status', render: (row) => (
-        <Badge tone={row.active ? 'green' : 'slate'}>{row.active ? 'Active' : 'Inactive'}</Badge>
-      ),
+      key: 'active', header: 'Status', render: (row) => {
+        const effectiveStatus = expectedAccountEffectiveStatus(row)
+        const presentation = {
+          active: { label: 'Active', tone: 'green' },
+          expired: { label: 'Expired', tone: 'amber' },
+          inactive: { label: 'Inactive', tone: 'slate' },
+        }[effectiveStatus]
+        return <Badge tone={presentation.tone}>{presentation.label}</Badge>
+      },
     },
     {
       key: 'actions', header: 'Actions', render: (row) => {
         if (!canManage || !row.active) return <span className="text-xs text-slate-400">—</span>
         if (state.confirmingRuleId === row.id) {
           return (
-            <div className="min-w-64 space-y-2">
-              <p className="text-xs font-medium text-red-700">Deactivate {row.name}?</p>
+            <div
+              ref={dialogRef}
+              role="alertdialog"
+              aria-modal="false"
+              aria-labelledby={`deactivate-${row.id}-title`}
+              aria-describedby={`deactivate-${row.id}-description`}
+              className="min-w-64 space-y-2 rounded-md border border-red-200 bg-red-50 p-2"
+            >
+              <p id={`deactivate-${row.id}-title`} className="text-xs font-semibold text-red-800">
+                Deactivate {row.name}?
+              </p>
+              <p id={`deactivate-${row.id}-description`} className="text-xs text-red-700">
+                Future matches will return to review. Existing evidence is retained.
+              </p>
               <div className="flex gap-2">
                 <ActionButton
                   variant="destructive"
                   disabled={busy}
-                  onClick={() => { void controller.deactivate(deactivateRule, row) }}
+                  onClick={() => confirmDeactivation(row)}
                 >
                   Confirm deactivation
                 </ActionButton>
                 <ActionButton
                   disabled={busy}
-                  onClick={() => dispatch({ type: 'cancel_deactivation' })}
+                  onClick={() => cancelDeactivation(row.id)}
                 >
                   Cancel
                 </ActionButton>
@@ -168,12 +234,16 @@ export default function ExpectedAccounts() {
         }
         return (
           <div>
-            <ActionButton
-              disabled={busy}
-              onClick={() => dispatch({ type: 'request_deactivation', ruleId: row.id })}
+            <span
+              ref={(node) => {
+                if (node) deactivateTriggerRegions.current.set(row.id, node)
+                else deactivateTriggerRegions.current.delete(row.id)
+              }}
             >
-              Deactivate {row.name}
-            </ActionButton>
+              <ActionButton disabled={busy} onClick={() => armDeactivation(row.id)}>
+                Deactivate {row.name}
+              </ActionButton>
+            </span>
             {(operation?.kind === 'deactivate' && operation.id === row.id)
               || (deactivateState.isLoading && deactivateState.originalArgs === row.id) ? (
                 <span className="mt-1 block text-xs font-medium text-blue-700" role="status">
@@ -197,65 +267,25 @@ export default function ExpectedAccounts() {
         preferred because an unexpiring rule suppresses matching reviews indefinitely.
       </InlineAlert>
 
+      {state.successMessage ? (
+        <div role="status" aria-live="polite" className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
+          {state.successMessage}
+        </div>
+      ) : null}
+
       {canCreate ? (
         <DataPanel
           title="Add an expected-account rule"
           detail="Account patterns use globs such as svc_*; choose the narrowest applicable target."
         >
-          <fieldset disabled={busy} className="border-0 p-0">
-            <div className="grid gap-4 px-4 py-4 md:grid-cols-2 lg:grid-cols-3">
-              <Field label="Rule name" required error={state.errors.name}>
-                <TextInput
-                  value={state.form.name}
-                  onChange={(event) => dispatch({ type: 'set_field', field: 'name', value: event.target.value })}
-                  placeholder="Backup service accounts"
-                />
-              </Field>
-              <Field label="Account name glob" required hint="For example, svc_*" error={state.errors.glob}>
-                <TextInput
-                  value={state.form.glob}
-                  onChange={(event) => dispatch({ type: 'set_field', field: 'glob', value: event.target.value })}
-                  placeholder="svc_*"
-                />
-              </Field>
-              <Field label="Scope" required>
-                <NativeSelect
-                  value={state.form.scope}
-                  options={SCOPE_OPTIONS}
-                  onChange={(value) => dispatch({ type: 'set_scope', value: value as SupportedExpectedAccountScope })}
-                />
-              </Field>
-              <ScopeTargetFields state={state} dispatch={dispatch} />
-              <Field
-                label="Approved by"
-                required
-                hint="Named approver, recorded permanently"
-                error={state.errors.approvedBy}
-              >
-                <TextInput
-                  value={state.form.approvedBy}
-                  onChange={(event) => dispatch({ type: 'set_field', field: 'approvedBy', value: event.target.value })}
-                  placeholder="ciso@example.com"
-                />
-              </Field>
-              <Field
-                label="Expires"
-                hint="Local date/time; converted to a timezone-aware instant"
-                error={state.errors.expiresAt}
-              >
-                <TextInput
-                  type="datetime-local"
-                  value={state.form.expiresAt}
-                  onChange={(event) => dispatch({ type: 'set_field', field: 'expiresAt', value: event.target.value })}
-                />
-              </Field>
-              <div className="flex items-end">
-                <ActionButton variant="primary" onClick={submit} disabled={busy}>
-                  {operation?.kind === 'create' || createState.isLoading ? 'Creating rule…' : 'Create rule'}
-                </ActionButton>
-              </div>
-            </div>
-          </fieldset>
+          <ExpectedAccountRuleForm
+            state={state}
+            busy={busy}
+            creating={operation?.kind === 'create' || Boolean(createState.isLoading)}
+            onFieldChange={changeField}
+            onScopeChange={changeScope}
+            onSubmit={submit}
+          />
           {createFailure && createState.error ? (
             <div className="px-4 pb-4">
               <ErrorState
@@ -268,6 +298,9 @@ export default function ExpectedAccounts() {
       ) : null}
 
       <DataPanel title="Rules" detail={expectedAccountsPageLabel(state.offset, rows.length, total)}>
+        <div className="flex justify-end border-b border-slate-200 bg-slate-50/60 px-4 py-3">
+          <ActionButton disabled={busy} onClick={refresh}>Refresh</ActionButton>
+        </div>
         {deactivateFailure && deactivateState.error ? (
           <div className="px-4 pt-4">
             <ErrorState
@@ -286,7 +319,7 @@ export default function ExpectedAccounts() {
         <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3">
           <ActionButton
             disabled={busy || state.offset === 0}
-            onClick={() => dispatch({ type: 'previous_page' })}
+            onClick={() => dispatchNewIntent({ type: 'previous_page' })}
           >
             Previous
           </ActionButton>
@@ -295,7 +328,7 @@ export default function ExpectedAccounts() {
           </span>
           <ActionButton
             disabled={busy || state.offset + EXPECTED_ACCOUNTS_PAGE_LIMIT >= total}
-            onClick={() => dispatch({ type: 'next_page', total })}
+            onClick={() => dispatchNewIntent({ type: 'next_page', total })}
           >
             Next
           </ActionButton>
@@ -303,59 +336,6 @@ export default function ExpectedAccounts() {
       </DataPanel>
     </PageFrame>
   )
-}
-
-function ScopeTargetFields({
-  state,
-  dispatch,
-}: {
-  state: typeof INITIAL_EXPECTED_ACCOUNTS_STATE
-  dispatch: React.Dispatch<Parameters<typeof expectedAccountsReducer>[1]>
-}) {
-  if (state.form.scope === 'platform') {
-    return (
-      <Field label="Platform" required error={state.errors.platform}>
-        <NativeSelect
-          value={state.form.platform}
-          placeholder="Choose a platform"
-          options={PLATFORM_OPTIONS}
-          onChange={(value) => dispatch({ type: 'set_field', field: 'platform', value })}
-        />
-      </Field>
-    )
-  }
-  if (state.form.scope === 'asset') {
-    return (
-      <Field label="Asset UUID" required error={state.errors.assetId}>
-        <TextInput
-          value={state.form.assetId}
-          onChange={(event) => dispatch({ type: 'set_field', field: 'assetId', value: event.target.value })}
-          placeholder="123e4567-e89b-12d3-a456-426614174000"
-        />
-      </Field>
-    )
-  }
-  if (state.form.scope === 'tag') {
-    return (
-      <>
-        <Field label="Tag key" required error={state.errors.tagKey}>
-          <TextInput
-            value={state.form.tagKey}
-            onChange={(event) => dispatch({ type: 'set_field', field: 'tagKey', value: event.target.value })}
-            placeholder="environment"
-          />
-        </Field>
-        <Field label="Tag value" required error={state.errors.tagValue}>
-          <TextInput
-            value={state.form.tagValue}
-            onChange={(event) => dispatch({ type: 'set_field', field: 'tagValue', value: event.target.value })}
-            placeholder="production"
-          />
-        </Field>
-      </>
-    )
-  }
-  return null
 }
 
 function formatExpiry(value: string): string {

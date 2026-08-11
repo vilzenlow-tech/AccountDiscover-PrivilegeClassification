@@ -42,11 +42,17 @@ import {
   INITIAL_EXPECTED_ACCOUNTS_STATE,
   buildExpectedAccountRuleCreate,
   createExpectedAccountMutationController,
+  expectedAccountEffectiveStatus,
   expectedAccountsPageLabel,
   expectedAccountsQuery,
   expectedAccountsReducer,
   type ExpectedAccountsState,
 } from './expectedAccountsModel'
+
+const testProcess = (globalThis as typeof globalThis & {
+  process: { env: Record<string, string | undefined> }
+}).process
+testProcess.env.TZ = 'Asia/Kuala_Lumpur'
 
 const rule: ExpectedAccountRule = {
   id: 'rule-tag',
@@ -123,6 +129,32 @@ describe('expected-account page model', () => {
     expect(result.payload?.expires_at).toBe('2026-08-20T01:30:00.000Z')
   })
 
+  it('converts a real datetime-local value in the browser timezone to UTC', () => {
+    const result = buildExpectedAccountRuleCreate({
+      ...INITIAL_EXPECTED_ACCOUNTS_STATE.form,
+      name: 'Temporary services',
+      glob: 'temp_*',
+      approvedBy: 'approver@example.com',
+      expiresAt: '2026-08-20T09:30',
+    })
+
+    expect(result.payload?.expires_at).toBe('2026-08-20T01:30:00.000Z')
+  })
+
+  it('rejects a normalized nonexistent datetime-local wall time', () => {
+    const originalTimezone = testProcess.env.TZ
+    testProcess.env.TZ = 'America/New_York'
+    const result = buildExpectedAccountRuleCreate({
+      ...INITIAL_EXPECTED_ACCOUNTS_STATE.form,
+      name: 'Temporary services', glob: 'temp_*', approvedBy: 'approver@example.com',
+      expiresAt: '2026-03-08T02:30',
+    })
+    testProcess.env.TZ = originalTimezone
+
+    expect(result.payload).toBeUndefined()
+    expect(result.errors.expiresAt).toContain('does not exist')
+  })
+
   it.each([
     [{ name: ' ', glob: ' ', approvedBy: ' ' }, ['name', 'glob', 'approvedBy']],
     [{ scope: 'platform', platform: 'all' }, ['platform']],
@@ -177,6 +209,49 @@ describe('expected-account page model', () => {
     expect(state.confirmingRuleId).toBe('rule-tag')
     state = expectedAccountsReducer(state, { type: 'cancel_deactivation' })
     expect(state.confirmingRuleId).toBeNull()
+  })
+
+  it('clears an armed deactivation when form submission starts new intent', () => {
+    const armed = expectedAccountsReducer(INITIAL_EXPECTED_ACCOUNTS_STATE, {
+      type: 'request_deactivation', ruleId: 'rule-tag',
+    })
+
+    const submitted = expectedAccountsReducer(armed, {
+      type: 'set_errors', errors: { name: 'Enter a rule name.' },
+    })
+
+    expect(submitted.confirmingRuleId).toBeNull()
+  })
+
+  it('returns to the first page and announces the rule after create success', () => {
+    const state: ExpectedAccountsState = {
+      ...INITIAL_EXPECTED_ACCOUNTS_STATE,
+      offset: 200,
+      confirmingRuleId: 'rule-tag',
+      form: { ...INITIAL_EXPECTED_ACCOUNTS_STATE.form, name: 'Temporary services' },
+    }
+
+    const next = expectedAccountsReducer(state, {
+      type: 'create_succeeded', ruleName: 'Temporary services',
+    })
+
+    expect(next.offset).toBe(0)
+    expect(next.form).toEqual(INITIAL_EXPECTED_ACCOUNTS_STATE.form)
+    expect(next.confirmingRuleId).toBeNull()
+    expect(next.successMessage).toBe('Created expected-account rule Temporary services.')
+  })
+
+  it.each([
+    [false, null, 'inactive'],
+    [true, '2026-08-08T11:59:59Z', 'expired'],
+    [true, '2026-08-08T12:00:00Z', 'expired'],
+    [true, '2026-08-08T12:00:01Z', 'active'],
+    [true, null, 'active'],
+  ] as const)('derives %s/%s as %s at the expiry boundary', (active, expiresAt, expected) => {
+    expect(expectedAccountEffectiveStatus(
+      { ...rule, active, expires_at: expiresAt },
+      new Date('2026-08-08T12:00:00Z'),
+    )).toBe(expected)
   })
 
   it('serializes create and deactivate mutations and resets the form only after create success', async () => {
@@ -310,11 +385,20 @@ describe('ExpectedAccounts', () => {
     ready([rule], 201)
     const markup = renderPage()
 
-    expect(markup).toContain('Tag environment = production')
+    expect(markup).toContain('Tag &quot; environment &quot; = &quot; production &quot;')
     expect(markup).toContain('Showing 1–1 of 201 rules')
     expect(buttonTag(markup, 'Previous')).toContain('disabled=""')
     expect(buttonTag(markup, 'Next')).not.toContain('disabled=""')
     expect(EXPECTED_ACCOUNTS_PAGE_LIMIT).toBe(100)
+  })
+
+  it('distinguishes expired rules without hiding the admin deactivation action', () => {
+    ready([{ ...rule, expires_at: '2020-01-01T00:00:00Z' }])
+    const markup = renderPage()
+
+    expect(markup).toContain('Expired')
+    expect(markup).not.toContain('>Active</span>')
+    expect(markup).toContain('Deactivate Production services')
   })
 
   it('identifies and disables a deactivation mutation while rules refresh', () => {
