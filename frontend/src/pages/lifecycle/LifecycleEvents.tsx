@@ -27,6 +27,7 @@ import {
   type Column,
 } from '../../components/ui'
 import CoverageNotice from './CoverageNotice'
+import DetectionReadiness from './DetectionReadiness'
 import LifecycleChart from './LifecycleChart'
 import {
   INITIAL_LIFECYCLE_PAGE_STATE,
@@ -237,6 +238,7 @@ export default function LifecycleEvents() {
       title="Account lifecycle"
       subtitle="Accounts first seen, disappeared, or renamed on OS and database targets. Detection is scan-delta, so timestamps are when ADPCT first observed the account, not when it was created."
     >
+      <DetectionReadiness />
       <CoverageNotice coverage={m.coverage} />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

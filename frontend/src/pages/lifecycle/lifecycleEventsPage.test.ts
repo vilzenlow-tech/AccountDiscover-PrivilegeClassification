@@ -23,6 +23,8 @@ vi.mock('../../api/apiSlice', () => ({
     return mocks.events
   },
   useGetLifecycleMetricsQuery: () => mocks.metrics,
+  useGetScheduleCoverageQuery: () => ({ isLoading: true }),
+  useEnableDefaultScheduleMutation: () => [vi.fn(), {}],
   useSetDispositionMutation: () => [mocks.setDisposition, mocks.mutationState],
 }))
 

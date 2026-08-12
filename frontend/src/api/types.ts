@@ -633,6 +633,15 @@ export type LifecycleCoverage = {
   stale_asset_ids: string[]
 }
 
+export type ScheduleCoverage = {
+  assets_total: number
+  assets_scheduled: number
+  assets_unscheduled: number
+  enabled_schedule_count: number
+  unscheduled_asset_ids: string[]
+  detection_mode: 'no_assets' | 'manual_only' | 'partial' | 'automatic'
+}
+
 export type LifecycleTimeseriesPoint = {
   date: string
   normal: number

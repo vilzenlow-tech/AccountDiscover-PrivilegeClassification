@@ -53,6 +53,7 @@ import type {
   ScanProfile,
   ScanProfileRequest,
   ScanTarget,
+  ScheduleCoverage,
   ScheduledScan,
   ScheduledScanRequest,
   Tag,
@@ -108,7 +109,7 @@ const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQue
 export const api = createApi({
   reducerPath: 'api',
   baseQuery: baseQueryWithReauth,
-  tagTypes: ['Scans', 'Scan', 'Assets', 'Accounts', 'Profiles', 'Tags', 'Connectors', 'Credentials', 'Dashboard', 'Findings', 'Policies', 'Users', 'Lifecycle', 'ExpectedAccounts'],
+  tagTypes: ['Scans', 'Scan', 'Assets', 'Accounts', 'Profiles', 'Tags', 'Connectors', 'Credentials', 'Dashboard', 'Findings', 'Policies', 'Users', 'Lifecycle', 'ExpectedAccounts', 'Schedules'],
   endpoints: (build) => ({
     getAppStatus: build.query<AppStatus, void>({
       query: () => '/status',
@@ -474,6 +475,14 @@ export const api = createApi({
       query: () => ({ url: '/schedules', params: { limit: 200 } }),
       providesTags: ['Profiles'],
     }),
+    getScheduleCoverage: build.query<ScheduleCoverage, void>({
+      query: () => '/schedules/coverage',
+      providesTags: ['Schedules'],
+    }),
+    enableDefaultSchedule: build.mutation<unknown, void>({
+      query: () => ({ url: '/schedules/enable-default', method: 'POST' }),
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
+    }),
     createSchedule: build.mutation<ScheduledScan, ScheduledScanRequest>({
       query: (body) => ({ url: '/schedules', method: 'POST', body }),
       invalidatesTags: ['Profiles'],
@@ -567,6 +576,8 @@ export const {
   useUpdateScanProfileMutation,
   useDeleteScanProfileMutation,
   useGetSchedulesQuery,
+  useGetScheduleCoverageQuery,
+  useEnableDefaultScheduleMutation,
   useCreateScheduleMutation,
   useUpdateScheduleMutation,
   useDeleteScheduleMutation,
