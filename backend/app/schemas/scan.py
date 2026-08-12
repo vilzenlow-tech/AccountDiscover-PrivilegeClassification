@@ -112,6 +112,16 @@ class ScheduledScanOut(ScheduledScanIn):
     model_config = {"from_attributes": True}
 
 
+class ScheduleCoverageOut(BaseModel):
+    assets_total: int
+    assets_scheduled: int
+    assets_unscheduled: int
+    enabled_schedule_count: int
+    unscheduled_asset_ids: list[str]
+    # no_assets | manual_only | partial | automatic
+    detection_mode: str
+
+
 class BlackoutIn(BaseModel):
     name: str
     cron: str
