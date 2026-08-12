@@ -6,7 +6,10 @@ staleness without naming the cause trains people to ignore it.
 """
 import uuid
 
-from app.services.schedule_coverage import schedule_covers_asset
+from app.models.asset import Asset, AssetGroup
+from app.models.enums import Platform
+from app.models.job import ScheduledScan
+from app.services.schedule_coverage import compute_schedule_coverage, schedule_covers_asset
 
 ASSET = uuid.UUID("11111111-1111-1111-1111-111111111111")
 OTHER = uuid.UUID("22222222-2222-2222-2222-222222222222")
@@ -48,3 +51,104 @@ def test_malformed_asset_id_is_ignored_rather_than_raising():
 
 def test_uuid_and_string_forms_both_match():
     assert schedule_covers_asset({"asset_ids": [ASSET]}, ASSET, set()) is True
+
+
+def _asset(db_session, hostname, *, asset_id=None):
+    asset = Asset(id=asset_id, hostname=hostname, platform=Platform.windows)
+    db_session.add(asset)
+    db_session.flush()
+    return asset
+
+
+def _schedule(db_session, name, scope, *, enabled=True):
+    schedule = ScheduledScan(
+        name=name,
+        cron="0 0 * * *",
+        profile_id=uuid.uuid4(),
+        scope=scope,
+        enabled=enabled,
+    )
+    db_session.add(schedule)
+    db_session.flush()
+    return schedule
+
+
+def test_compute_schedule_coverage_empty_estate_has_no_assets_mode(db_session):
+    assert compute_schedule_coverage(db_session) == {
+        "assets_total": 0,
+        "assets_scheduled": 0,
+        "assets_unscheduled": 0,
+        "enabled_schedule_count": 0,
+        "unscheduled_asset_ids": [],
+        "detection_mode": "no_assets",
+    }
+
+
+def test_compute_schedule_coverage_aggregates_enabled_asset_and_group_scopes(db_session):
+    explicit = _asset(db_session, "explicit")
+    grouped = _asset(db_session, "grouped")
+    unscheduled = _asset(db_session, "unscheduled")
+    group = AssetGroup(name="scheduled-group", assets=[grouped])
+    db_session.add(group)
+    db_session.flush()
+    _schedule(db_session, "explicit", {"asset_ids": [str(explicit.id)]})
+    _schedule(db_session, "group", {"group_ids": [str(group.id)]})
+    _schedule(db_session, "disabled-all", {"all_enabled": True}, enabled=False)
+    db_session.commit()
+
+    coverage = compute_schedule_coverage(db_session)
+
+    assert coverage == {
+        "assets_total": 3,
+        "assets_scheduled": 2,
+        "assets_unscheduled": 1,
+        "enabled_schedule_count": 2,
+        "unscheduled_asset_ids": [str(unscheduled.id)],
+        "detection_mode": "partial",
+    }
+
+
+def test_compute_schedule_coverage_all_enabled_scope_is_automatic(db_session):
+    _asset(db_session, "first")
+    _asset(db_session, "second")
+    _schedule(db_session, "all", {"all_enabled": True})
+    db_session.commit()
+
+    coverage = compute_schedule_coverage(db_session)
+
+    assert coverage["assets_scheduled"] == 2
+    assert coverage["assets_unscheduled"] == 0
+    assert coverage["unscheduled_asset_ids"] == []
+    assert coverage["detection_mode"] == "automatic"
+
+
+def test_compute_schedule_coverage_disabled_schedules_leave_manual_only_mode(db_session):
+    asset = _asset(db_session, "manual")
+    _schedule(db_session, "disabled", {"all_enabled": True}, enabled=False)
+    db_session.commit()
+
+    coverage = compute_schedule_coverage(db_session)
+
+    assert coverage["enabled_schedule_count"] == 0
+    assert coverage["assets_scheduled"] == 0
+    assert coverage["assets_unscheduled"] == 1
+    assert coverage["unscheduled_asset_ids"] == [str(asset.id)]
+    assert coverage["detection_mode"] == "manual_only"
+
+
+def test_compute_schedule_coverage_caps_unscheduled_ids_at_one_hundred(db_session):
+    assets = [
+        _asset(db_session, f"unscheduled-{number}", asset_id=uuid.UUID(int=number + 1))
+        for number in range(101)
+    ]
+    db_session.commit()
+
+    coverage = compute_schedule_coverage(db_session)
+
+    assert coverage["assets_total"] == 101
+    assert coverage["assets_unscheduled"] == 101
+    assert len(coverage["unscheduled_asset_ids"]) == 100
+    assert set(coverage["unscheduled_asset_ids"]).issubset(
+        {str(asset.id) for asset in assets}
+    )
+    assert coverage["detection_mode"] == "manual_only"
