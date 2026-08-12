@@ -897,6 +897,27 @@ class WindowsCollector(BaseCollector):
         )
         if isinstance(users_raw, dict):
             users_raw = [users_raw]
+        elif not isinstance(users_raw, list):
+            enumeration_complete = False
+            warnings.append("Get-LocalUser returned a malformed account enumeration")
+            users_raw = []
+        malformed_users = [
+            user
+            for user in users_raw
+            if not isinstance(user, dict)
+            or not isinstance(user.get("Name"), str)
+            or not user["Name"].strip()
+        ]
+        if malformed_users:
+            enumeration_complete = False
+            warnings.append("Get-LocalUser returned malformed account records")
+            users_raw = [
+                user
+                for user in users_raw
+                if isinstance(user, dict)
+                and isinstance(user.get("Name"), str)
+                and user["Name"].strip()
+            ]
         if not users_raw:
             enumeration_complete = False
             warnings.append("Get-LocalUser returned an empty account enumeration")

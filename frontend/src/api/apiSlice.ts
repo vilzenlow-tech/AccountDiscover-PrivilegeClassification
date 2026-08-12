@@ -457,19 +457,19 @@ export const api = createApi({
     // ── Settings: scan profiles + schedules ──
     seedScanProfiles: build.mutation<{ created: string[]; message: string }, void>({
       query: () => ({ url: '/scan-profiles/seed-defaults', method: 'POST' }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     createScanProfile: build.mutation<ScanProfile, ScanProfileRequest>({
       query: (body) => ({ url: '/scan-profiles', method: 'POST', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     updateScanProfile: build.mutation<ScanProfile, { id: string; body: ScanProfileRequest }>({
       query: ({ id, body }) => ({ url: `/scan-profiles/${id}`, method: 'PUT', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     deleteScanProfile: build.mutation<unknown, string>({
       query: (id) => ({ url: `/scan-profiles/${id}`, method: 'DELETE' }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     getSchedules: build.query<Page<ScheduledScan>, void>({
       query: () => ({ url: '/schedules', params: { limit: 200 } }),

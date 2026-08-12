@@ -101,10 +101,20 @@ class RedisCollector(BaseCollector):
         config_pass: dict = {}
         try:
             major = None
-            if target.wants_probe("info_server"):
+            needs_version = any(
+                target.wants_probe(probe_key)
+                for probe_key in ("acl_list", "acl_whoami", "info_server")
+            )
+            if needs_version:
                 server_info = r.info("server")
-                redis_version = server_info.get("redis_version", "0.0.0")
-                major = int(redis_version.split(".")[0])
+                try:
+                    major = int(str(server_info["redis_version"]).split(".", 1)[0])
+                    if major <= 0:
+                        raise ValueError
+                except (KeyError, TypeError, ValueError):
+                    raise RuntimeError(
+                        "Redis INFO server did not return a valid redis_version"
+                    ) from None
 
             if target.wants_probe("acl_list"):
                 if major is not None and major < 6:

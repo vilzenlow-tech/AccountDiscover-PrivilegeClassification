@@ -346,14 +346,20 @@ class RHELCollector(BaseCollector):
         ]
 
         accounts: list[NormalizedAccount] = []
+        passwd_records_valid = True
         for line in passwd_raw:
             parts = line.split(":")
             if len(parts) < 7:
+                passwd_records_valid = False
                 continue
             name, _, uid, gid, gecos, home, shell = parts[:7]
+            if not name:
+                passwd_records_valid = False
+                continue
             try:
                 uid_i, gid_i = int(uid), int(gid)
             except ValueError:
+                passwd_records_valid = False
                 continue
             principal_type = self._classify_principal(name, shell, uid_i)
             from datetime import UTC as _UTC, datetime as _dt, timedelta as _td
@@ -442,7 +448,9 @@ class RHELCollector(BaseCollector):
             probes=probes_out,
             accounts=accounts,
             account_enumeration_complete=(
-                passwd_result.exit_code == 0 and bool(accounts)
+                passwd_result.exit_code == 0
+                and bool(accounts)
+                and passwd_records_valid
             ),
             observed_ssh_fingerprint=observed_fp,
             password_policies=policies,

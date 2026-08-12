@@ -4,6 +4,7 @@ Without this, the only safe assumption is that any narrowed profile might have
 missed accounts — which is what forces full scans to be the only ones that can
 detect disappearance.
 """
+import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -219,7 +220,6 @@ SSH_LIVE_ACCOUNT_CASES = [
     (Platform.hpux, "root:*:0:3:Super-User:/:/usr/bin/sh\n"),
 ]
 
-
 def _live_account_target(platform, *, selected=True):
     collector = get_collector(platform)
     return Target(
@@ -422,3 +422,66 @@ def test_rhel_full_live_required_probe_failure_is_incomplete(
         result.probes,
         account_enumeration_complete=result.account_enumeration_complete,
     ) is False
+
+
+@pytest.mark.parametrize(
+    ("redis_version", "expected_account", "expected_calls"),
+    [
+        ("5.0.14", "default", ["info"]),
+        ("7.2.4", "modern", ["info", "acl_list"]),
+        (None, None, ["info"]),
+        ("-1.0", None, ["info"]),
+    ],
+)
+def test_redis_account_only_live_collection_uses_only_version_prerequisite_and_account_branch(
+    monkeypatch,
+    redis_version,
+    expected_account,
+    expected_calls,
+):
+    calls: list[str] = []
+
+    class FakeRedis:
+        def __init__(self, **kwargs):
+            pass
+
+        def info(self, section):
+            calls.append("info")
+            assert section == "server"
+            return {} if redis_version is None else {"redis_version": redis_version}
+
+        def acl_list(self):
+            calls.append("acl_list")
+            return ["user modern on #hash ~app:* +@read"]
+
+        def acl_whoami(self):
+            raise AssertionError("non-account ACL WHOAMI probe invoked")
+
+        def config_get(self, key):
+            raise AssertionError(f"non-account CONFIG GET probe invoked: {key}")
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=FakeRedis))
+    collector = get_collector(Platform.redis)
+    if expected_account is None:
+        with pytest.raises(RuntimeError, match="valid redis_version"):
+            collector.collect_live(_live_account_target(Platform.redis), credential=None)
+        assert calls == expected_calls
+        return
+    result = collector.collect_live(
+        _live_account_target(Platform.redis),
+        credential=None,
+    )
+
+    assert calls == expected_calls
+    assert [probe.probe_key for probe in result.probes] == ["acl_list"]
+    assert [account.account_name for account in result.accounts] == [expected_account]
+    assert result.account_enumeration_complete is True
+    assert collection_is_authoritative(
+        {"probes": ["acl_list"]},
+        collector.account_enumeration_probes,
+        result.probes,
+        account_enumeration_complete=result.account_enumeration_complete,
+    ) is True

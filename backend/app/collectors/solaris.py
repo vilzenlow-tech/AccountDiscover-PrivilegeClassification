@@ -301,14 +301,20 @@ class SolarisCollector(BaseCollector):
         if target.wants_probe("user_attr"):
             probes_out.append(probe("user_attr", "cat /etc/user_attr", user_attr))
         accounts = []
+        passwd_records_valid = True
         for line in passwd_raw:
             parts = line.split(":")
             if len(parts) < 7:
+                passwd_records_valid = False
                 continue
             name, _, uid, gid, gecos, home, shell = parts[:7]
+            if not name:
+                passwd_records_valid = False
+                continue
             try:
                 uid_i, gid_i = int(uid), int(gid)
             except ValueError:
+                passwd_records_valid = False
                 continue
             enabled = EnabledStatus.enabled if shadow_status.get(name, "PS") == "PS" else EnabledStatus.locked
             interactive = InteractiveStatus.interactive if shell in ("/bin/bash", "/bin/sh") else InteractiveStatus.non_interactive
@@ -332,6 +338,7 @@ class SolarisCollector(BaseCollector):
                 passwd_result is not None
                 and passwd_result.exit_code == 0
                 and bool(accounts)
+                and passwd_records_valid
             ),
             observed_ssh_fingerprint=observed_fp,
         )

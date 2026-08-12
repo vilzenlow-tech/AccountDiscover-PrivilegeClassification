@@ -203,6 +203,15 @@ function responseFor(request: Request): Response {
       offset: 0,
     })
   }
+  if (pathname.endsWith('/scan-profiles/seed-defaults')) {
+    return jsonResponse({ created: ['Account Inventory'], message: 'Seeded defaults' })
+  }
+  if (pathname.endsWith('/scan-profiles/profile-1')) {
+    return jsonResponse({ id: 'profile-1', name: 'Account Inventory' })
+  }
+  if (pathname.endsWith('/scan-profiles') && request.method === 'POST') {
+    return jsonResponse({ id: 'profile-1', name: 'Account Inventory' })
+  }
   if (pathname.endsWith('/dashboard/metrics')) return jsonResponse(DASHBOARD)
   if (pathname.endsWith('/lifecycle/metrics')) return jsonResponse(METRICS)
   if (pathname.endsWith('/lifecycle/events/disposition-bulk')) {
@@ -401,6 +410,46 @@ describe('lifecycle API boundary', () => {
         await store.dispatch(apiModule.api.endpoints.deleteSchedule.initiate('schedule-1')).unwrap()
       } else {
         await store.dispatch(apiModule.api.endpoints.enableDefaultSchedule.initiate()).unwrap()
+      }
+
+      await vi.waitFor(() => {
+        expect(matchingRequests('GET', '/schedules')).toHaveLength(1)
+        expect(matchingRequests('GET', '/schedules/coverage')).toHaveLength(1)
+      })
+    },
+  )
+
+  it.each(['seed', 'create', 'update', 'delete'] as const)(
+    'refetches schedule list and readiness coverage after profile %s',
+    async (operation) => {
+      await store.dispatch(apiModule.api.endpoints.getSchedules.initiate()).unwrap()
+      await store.dispatch(apiModule.api.endpoints.getScheduleCoverage.initiate()).unwrap()
+      requests = []
+
+      const body = {
+        name: 'Account Inventory',
+        description: 'Account-only discovery',
+        platforms: ['rhel' as const],
+        mode: 'safe' as const,
+        probe_selection: { probes: ['getent_passwd'] },
+        target_scope: { all_enabled: true },
+        timeout_seconds: 60,
+        retry_count: 1,
+        concurrency_limit: 5,
+        throttle_ms: 0,
+        credential_strategy: 'default',
+        collect_password_policy: false,
+      }
+      if (operation === 'seed') {
+        await store.dispatch(apiModule.api.endpoints.seedScanProfiles.initiate()).unwrap()
+      } else if (operation === 'create') {
+        await store.dispatch(apiModule.api.endpoints.createScanProfile.initiate(body)).unwrap()
+      } else if (operation === 'update') {
+        await store.dispatch(apiModule.api.endpoints.updateScanProfile.initiate({
+          id: 'profile-1', body,
+        })).unwrap()
+      } else {
+        await store.dispatch(apiModule.api.endpoints.deleteScanProfile.initiate('profile-1')).unwrap()
       }
 
       await vi.waitFor(() => {

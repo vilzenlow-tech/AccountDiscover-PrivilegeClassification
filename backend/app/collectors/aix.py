@@ -162,10 +162,14 @@ class AIXCollector(BaseCollector):
                 )
             )
         accounts = []
+        lsuser_records_valid = True
         for line in lsuser_raw:
             if not line.strip():
                 continue
             name = line.split()[0].rstrip(":")
+            if not name:
+                lsuser_records_valid = False
+                continue
             attrs: dict[str, str] = {}
             for token in line.split()[1:]:
                 if "=" in token:
@@ -174,6 +178,7 @@ class AIXCollector(BaseCollector):
             try:
                 uid_i = int(attrs["id"])
             except (KeyError, ValueError):
+                lsuser_records_valid = False
                 continue
             locked = attrs.get("account_locked", "false").lower() in ("true", "1", "yes")
             roles = [r for r in attrs.get("roles", "").split(",") if r]
@@ -194,6 +199,7 @@ class AIXCollector(BaseCollector):
                 lsuser_result is not None
                 and lsuser_result.exit_code == 0
                 and bool(accounts)
+                and lsuser_records_valid
             ),
             observed_ssh_fingerprint=observed_fp,
         )
