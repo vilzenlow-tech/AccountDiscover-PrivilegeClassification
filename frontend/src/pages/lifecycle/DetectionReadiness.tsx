@@ -17,7 +17,7 @@ export type ReadinessMessage = {
 export function detectionReadinessMessage(coverage: ScheduleCoverage): ReadinessMessage {
   if (coverage.detection_mode === 'no_assets' || coverage.assets_total === 0) {
     return {
-      tone: 'slate',
+      tone: 'green',
       headline: 'No assets onboarded',
       detail: 'Add assets before configuring automatic discovery.',
       showEnable: false,

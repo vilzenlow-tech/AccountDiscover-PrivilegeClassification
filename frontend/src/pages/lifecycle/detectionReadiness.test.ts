@@ -56,7 +56,7 @@ describe('detectionReadinessMessage', () => {
     })
 
     expect(message.showEnable).toBe(false)
-    expect(message.tone).toBe('slate')
+    expect(message.tone).toBe('green')
   })
 
   it('states the consequence, not just the state', () => {
