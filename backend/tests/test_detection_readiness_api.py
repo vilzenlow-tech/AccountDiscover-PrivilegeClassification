@@ -1,21 +1,23 @@
 """Detection-readiness schedule API tests."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Query, sessionmaker
 
 from app.db import Base, get_db
 from app.main import app
 from app.models.enums import ScanMode
-from app.models.job import ScanProfile
+from app.models.job import ScanProfile, ScheduledScan
 from app.models.user import Role, User
 from app.security import hash_password
 
 
 @pytest.fixture
-def client(tmp_path):
+def session_factory(tmp_path):
     engine = create_engine(
         f"sqlite:///{tmp_path / 'detection-readiness.db'}",
         connect_args={"check_same_thread": False},
@@ -52,6 +54,14 @@ def client(tmp_path):
         )
         db.commit()
 
+    yield session_factory
+
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
+
+@pytest.fixture
+def client(session_factory):
     def override_get_db():
         with session_factory() as db:
             yield db
@@ -61,8 +71,6 @@ def client(tmp_path):
         yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
-        Base.metadata.drop_all(bind=engine)
-        engine.dispose()
 
 
 def _token(client: TestClient, email: str) -> str:
@@ -126,6 +134,47 @@ class TestDetectionReadiness:
 
         second = client.post("/api/v1/schedules/enable-default", headers=headers)
         assert second.status_code == 409
+
+    def test_enable_default_unique_conflict_race_is_rolled_back(
+        self, client, admin_token, session_factory, monkeypatch
+    ):
+        with session_factory() as db:
+            profile = db.query(ScanProfile).filter(ScanProfile.name == "Full Scan").one()
+            db.add(
+                ScheduledScan(
+                    name="Daily discovery (all enabled assets)",
+                    description="Concurrent winner",
+                    cron="0 2 * * *",
+                    profile_id=profile.id,
+                    scope={"all_enabled": True},
+                    enabled=True,
+                    requires_approval=False,
+                    next_run_at=datetime.now(UTC),
+                )
+            )
+            db.commit()
+
+        original_first = Query.first
+
+        def stale_schedule_lookup(query):
+            entity = query.column_descriptions[0].get("entity")
+            if entity is ScheduledScan:
+                return None
+            return original_first(query)
+
+        monkeypatch.setattr(Query, "first", stale_schedule_lookup)
+        race_client = TestClient(app, raise_server_exceptions=False)
+        response = race_client.post(
+            "/api/v1/schedules/enable-default",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        assert response.status_code == 409
+        assert response.json() == {
+            "detail": "The default discovery schedule already exists"
+        }
+        with session_factory() as db:
+            assert db.query(ScheduledScan).count() == 1
 
     def test_enable_default_reports_coverage_after_creation(
         self, client, admin_token

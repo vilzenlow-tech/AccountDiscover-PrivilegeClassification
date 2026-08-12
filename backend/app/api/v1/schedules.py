@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -85,18 +86,24 @@ def enable_default_schedule(
         requires_approval=False,
         next_run_at=_next_run_for(DEFAULT_DISCOVERY_CRON),
     )
-    db.add(schedule)
-    db.flush()
-    log_action(
-        db,
-        "schedule.enable_default",
-        actor_id=p.id,
-        actor_email=p.email,
-        subject_type="scheduled_scan",
-        subject_id=str(schedule.id),
-        context={"cron": DEFAULT_DISCOVERY_CRON, "profile": profile.name},
-    )
-    db.commit()
+    try:
+        db.add(schedule)
+        db.flush()
+        log_action(
+            db,
+            "schedule.enable_default",
+            actor_id=p.id,
+            actor_email=p.email,
+            subject_type="scheduled_scan",
+            subject_id=str(schedule.id),
+            context={"cron": DEFAULT_DISCOVERY_CRON, "profile": profile.name},
+        )
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            409, "The default discovery schedule already exists"
+        ) from None
     db.refresh(schedule)
     return schedule
 
