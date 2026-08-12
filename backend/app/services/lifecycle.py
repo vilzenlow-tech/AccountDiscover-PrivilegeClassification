@@ -56,14 +56,20 @@ def enumeration_is_authoritative(
     list. Anything unrecognised fails closed: a false 'account deleted' is a
     fire drill that teaches people to ignore the report.
     """
+    if probe_selection is None:
+        return True
+    if not isinstance(probe_selection, dict):
+        return False
     if not probe_selection:
         return True
     selected = probe_selection.get("probes")
-    if not isinstance(selected, list):
+    if not isinstance(selected, list) or not all(
+        isinstance(probe, str) for probe in selected
+    ):
         return False
     if not required_probes:
         return False
-    return set(required_probes).issubset({str(probe) for probe in selected})
+    return set(required_probes).issubset(set(selected))
 
 
 def _asset_rule_tags(asset) -> dict:

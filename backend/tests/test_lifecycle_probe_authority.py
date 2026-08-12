@@ -36,6 +36,15 @@ def test_empty_probe_selection_is_authoritative():
     assert enumeration_is_authoritative({}, REQUIRED) is True
 
 
+@pytest.mark.parametrize(
+    "probe_selection",
+    [[], "", 0, False, ()],
+    ids=["list", "string", "integer", "boolean", "tuple"],
+)
+def test_falsey_non_dict_probe_selection_is_not_authoritative(probe_selection):
+    assert enumeration_is_authoritative(probe_selection, REQUIRED) is False
+
+
 def test_selection_including_required_probe_is_authoritative():
     selection = {"probes": ["getent_passwd", "sudoers"]}
     assert enumeration_is_authoritative(selection, REQUIRED) is True
@@ -69,6 +78,28 @@ def test_all_required_probes_must_be_present_not_just_one():
 def test_unexpected_selection_shape_is_not_authoritative():
     # Fail closed on anything we do not understand.
     assert enumeration_is_authoritative({"unexpected": True}, REQUIRED) is False
+
+
+@pytest.mark.parametrize(
+    ("selected_probes", "required_probes"),
+    [
+        ([123], ("123",)),
+        (["getent_passwd", None], REQUIRED),
+        (["getent_passwd", {"name": "sudoers"}], REQUIRED),
+    ],
+    ids=["coercible-integer", "null-element", "object-element"],
+)
+def test_malformed_probe_list_elements_are_not_authoritative(
+    selected_probes,
+    required_probes,
+):
+    assert (
+        enumeration_is_authoritative(
+            {"probes": selected_probes},
+            required_probes,
+        )
+        is False
+    )
 
 
 def _account(asset: Asset, name: str) -> Account:
