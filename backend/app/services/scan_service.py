@@ -37,7 +37,11 @@ from app.models.notification import Notification
 from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
 from app.services.activity import compute_activity_status
-from app.services.lifecycle import load_prior_account_state, record_lifecycle_events
+from app.services.lifecycle import (
+    enumeration_is_authoritative,
+    load_prior_account_state,
+    record_lifecycle_events,
+)
 
 log = structlog.get_logger("adpct.scan")
 
@@ -382,6 +386,10 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
                 job_target_id=target_row.id,
                 collection_mode=get_settings().collector_mode,
                 probe_selection_active=bool(profile_row and profile_row.probe_selection),
+                enumeration_authoritative=enumeration_is_authoritative(
+                    profile_row.probe_selection if profile_row else None,
+                    getattr(collector, "account_enumeration_probes", ()),
+                ),
                 account_enumeration_complete=result.account_enumeration_complete,
                 is_first_scan=is_first_scan,
                 now=datetime.now(UTC),

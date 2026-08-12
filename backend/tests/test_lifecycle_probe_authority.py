@@ -1,0 +1,219 @@
+"""Narrow-but-complete account scans may retire accounts; unknown ones may not.
+
+The guard exists because a false 'account deleted' is a fire drill. Relaxing it
+from 'no narrowing at all' to 'the account probes definitely ran' keeps that
+protection while allowing a cheap hourly inventory scan to be useful.
+"""
+from datetime import UTC, datetime
+
+import pytest
+
+from app.collectors.base import CollectionResult
+from app.models.account import Account
+from app.models.asset import Asset
+from app.models.enums import (
+    AuthSource,
+    EnabledStatus,
+    Platform,
+    PrincipalType,
+    PrivilegeClass,
+)
+from app.models.job import DiscoveryJob, DiscoveryJobTarget, ScanProfile
+from app.services import scan_service
+from app.services.lifecycle import enumeration_is_authoritative
+from app.services.lifecycle import PriorState, record_lifecycle_events
+
+REQUIRED = ("getent_passwd",)
+NOW = datetime(2026, 8, 12, tzinfo=UTC)
+
+
+def test_no_probe_selection_is_authoritative():
+    # A full scan runs everything.
+    assert enumeration_is_authoritative(None, REQUIRED) is True
+
+
+def test_empty_probe_selection_is_authoritative():
+    assert enumeration_is_authoritative({}, REQUIRED) is True
+
+
+def test_selection_including_required_probe_is_authoritative():
+    selection = {"probes": ["getent_passwd", "sudoers"]}
+    assert enumeration_is_authoritative(selection, REQUIRED) is True
+
+
+def test_selection_missing_required_probe_is_not_authoritative():
+    selection = {"probes": ["sudoers", "lastlog"]}
+    assert enumeration_is_authoritative(selection, REQUIRED) is False
+
+
+def test_collector_with_no_declared_probes_is_never_authoritative_when_narrowed():
+    # Unknown platform + narrowing => refuse to retire accounts.
+    assert enumeration_is_authoritative({"probes": ["anything"]}, ()) is False
+
+
+def test_collector_with_no_declared_probes_is_authoritative_when_not_narrowed():
+    assert enumeration_is_authoritative(None, ()) is True
+
+
+def test_all_required_probes_must_be_present_not_just_one():
+    required = ("getent_passwd", "getent_group")
+    assert enumeration_is_authoritative({"probes": ["getent_passwd"]}, required) is False
+    assert (
+        enumeration_is_authoritative(
+            {"probes": ["getent_passwd", "getent_group"]}, required
+        )
+        is True
+    )
+
+
+def test_unexpected_selection_shape_is_not_authoritative():
+    # Fail closed on anything we do not understand.
+    assert enumeration_is_authoritative({"unexpected": True}, REQUIRED) is False
+
+
+def _account(asset: Asset, name: str) -> Account:
+    return Account(
+        asset=asset,
+        platform=asset.platform,
+        source_type="unix_local",
+        account_name=name,
+        auth_source=AuthSource.local,
+        principal_type=PrincipalType.human,
+        enabled_status=EnabledStatus.enabled,
+        privilege_classification=PrivilegeClass.non_privileged,
+        discovered_at=NOW,
+        lifecycle_state="present",
+    )
+
+
+def _record_narrowed_disappearance(
+    db_session,
+    *,
+    enumeration_authoritative: bool,
+    account_enumeration_complete: bool = True,
+):
+    asset = Asset(hostname="probe-authority", platform=Platform.rhel)
+    gone = _account(asset, "gone")
+    seen = _account(asset, "seen")
+    db_session.add_all([asset, gone, seen])
+    db_session.flush()
+    prior = PriorState(
+        known={
+            ("gone", AuthSource.local): None,
+            ("seen", AuthSource.local): None,
+        },
+        previously_gone=set(),
+    )
+    counts = record_lifecycle_events(
+        db_session,
+        asset=asset,
+        accounts=[seen],
+        prior=prior,
+        job_id=None,
+        job_target_id=None,
+        collection_mode="live",
+        probe_selection_active=True,
+        enumeration_authoritative=enumeration_authoritative,
+        account_enumeration_complete=account_enumeration_complete,
+        is_first_scan=False,
+        now=NOW,
+    )
+    return counts, gone
+
+
+def test_narrowed_scan_missing_required_probe_cannot_retire_account(db_session):
+    counts, gone = _record_narrowed_disappearance(
+        db_session,
+        enumeration_authoritative=False,
+    )
+
+    assert counts.get("disappeared", 0) == 0
+    assert gone.lifecycle_state == "present"
+
+
+def test_narrowed_scan_with_all_required_probes_can_retire_account(db_session):
+    counts, gone = _record_narrowed_disappearance(
+        db_session,
+        enumeration_authoritative=True,
+    )
+
+    assert counts["disappeared"] == 1
+    assert gone.lifecycle_state == "disappeared"
+
+
+def test_collector_completeness_vetoes_authoritative_probe_selection(db_session):
+    counts, gone = _record_narrowed_disappearance(
+        db_session,
+        enumeration_authoritative=True,
+        account_enumeration_complete=False,
+    )
+
+    assert counts.get("disappeared", 0) == 0
+    assert gone.lifecycle_state == "present"
+
+
+@pytest.mark.parametrize(
+    ("selected_probes", "expected_authoritative"),
+    [
+        (["getent_passwd", "sudoers"], True),
+        (["sudoers"], False),
+    ],
+)
+def test_scan_service_passes_probe_authority_to_lifecycle(
+    db_session,
+    monkeypatch,
+    selected_probes,
+    expected_authoritative,
+):
+    profile = ScanProfile(
+        name=f"authority-{expected_authoritative}",
+        probe_selection={"probes": selected_probes},
+    )
+    asset = Asset(hostname="scan-authority", platform=Platform.rhel)
+    job = DiscoveryJob(
+        scope_description="one",
+        scope={"credential_mode": "none"},
+        profile_id=profile.id,
+    )
+    db_session.add_all([profile, asset])
+    db_session.flush()
+    job.profile_id = profile.id
+    db_session.add(job)
+    db_session.flush()
+    target = DiscoveryJobTarget(job_id=job.id, asset_id=asset.id, platform=asset.platform)
+    db_session.add(target)
+    db_session.commit()
+
+    class SuccessfulCollector:
+        account_enumeration_probes = REQUIRED
+
+        def collect(self, target, credential):
+            return CollectionResult(
+                platform=Platform.rhel,
+                probes=[],
+                accounts=[],
+                account_enumeration_complete=True,
+            )
+
+    lifecycle_kwargs = {}
+
+    def capture_lifecycle_call(*args, **kwargs):
+        lifecycle_kwargs.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(scan_service, "get_collector", lambda platform: SuccessfulCollector())
+    monkeypatch.setattr(scan_service, "_resolve_credential", lambda db, asset: None)
+    monkeypatch.setattr(scan_service, "_get_connector_options", lambda db, asset: {})
+    monkeypatch.setattr(scan_service, "_persist_raw", lambda *args, **kwargs: [])
+    monkeypatch.setattr(scan_service, "_upsert_accounts", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(scan_service, "_evaluate_and_write_findings", lambda *args: None)
+    monkeypatch.setattr(
+        scan_service,
+        "_generate_password_never_expires_findings",
+        lambda *args: 0,
+    )
+    monkeypatch.setattr(scan_service, "record_lifecycle_events", capture_lifecycle_call)
+
+    scan_service.run_target(db_session, target.id)
+
+    assert lifecycle_kwargs["enumeration_authoritative"] is expected_authoritative

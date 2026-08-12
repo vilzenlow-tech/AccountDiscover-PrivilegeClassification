@@ -45,6 +45,27 @@ def _active_rules(db: Session) -> list[ExpectedAccountRule]:
 _NOTIFY_SEVERITY = {EventRisk.critical: "critical", EventRisk.high: "warning"}
 
 
+def enumeration_is_authoritative(
+    probe_selection: dict | None,
+    required_probes: tuple[str, ...],
+) -> bool:
+    """Whether a scan's probe selection enumerated the full account list.
+
+    An unnarrowed scan always is. A narrowed scan is only authoritative when it
+    ran every probe the collector declares as necessary for a complete account
+    list. Anything unrecognised fails closed: a false 'account deleted' is a
+    fire drill that teaches people to ignore the report.
+    """
+    if not probe_selection:
+        return True
+    selected = probe_selection.get("probes")
+    if not isinstance(selected, list):
+        return False
+    if not required_probes:
+        return False
+    return set(required_probes).issubset({str(probe) for probe in selected})
+
+
 def _asset_rule_tags(asset) -> dict:
     """Merge managed tag assignments with the legacy JSON tag map."""
     merged: dict[str, set[str]] = {}
@@ -109,6 +130,7 @@ def record_lifecycle_events(
     connector_agent_result_id=None,
     collection_mode: str | None,
     probe_selection_active: bool,
+    enumeration_authoritative: bool = False,
     account_enumeration_complete: bool = True,
     is_first_scan: bool,
     now: datetime,
@@ -117,7 +139,9 @@ def record_lifecycle_events(
     observed: dict[AccountKey, str | None] = {
         (account.account_name, account.auth_source): account.native_id for account in accounts
     }
-    full_enumeration = not probe_selection_active
+    # A narrowed scan may still be authoritative for accounts when it ran every
+    # probe the collector needs for a complete list (see Task 5 rationale).
+    full_enumeration = (not probe_selection_active) or enumeration_authoritative
     authoritative = record_observation(
         db,
         asset_id=asset.id,
