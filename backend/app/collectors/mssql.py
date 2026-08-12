@@ -156,7 +156,7 @@ class MSSQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MSSQLCollector._collect_policy_mock(target, server_logins)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
         if not credential:
@@ -174,6 +174,9 @@ class MSSQLCollector(BaseCollector):
             login_timeout=20,
         )
         policies: list = []
+        logins: list[dict] = []
+        role_members: list[dict] = []
+        role_map: dict[str, list[str]] = {}
         try:
             cur = conn.cursor(as_dict=True)
 
@@ -182,33 +185,34 @@ class MSSQLCollector(BaseCollector):
             #  - sys.dm_exec_sessions: most recent session login_time — ONLY since the
             #    last instance restart (requires VIEW SERVER STATE). Recorded in
             #    last_login_source so reviewers know the precision window.
-            cur.execute(
-                "SELECT sp.name, sp.type_desc, sp.is_disabled, sp.default_database_name, "
-                "CONVERT(varchar(85), sp.sid, 1) AS sid_hex, "
-                "CONVERT(datetime2, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')) AS password_last_set, "
-                "s.last_session_login, "
-                "COALESCE(sl.is_policy_checked,     1) AS is_policy_checked, "
-                "COALESCE(sl.is_expiration_checked, 1) AS is_expiration_checked "
-                "FROM sys.server_principals sp "
-                "LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id "
-                "LEFT JOIN (SELECT login_name, MAX(login_time) AS last_session_login "
-                "           FROM sys.dm_exec_sessions GROUP BY login_name) s "
-                "       ON s.login_name = sp.name "
-                "WHERE sp.type IN ('S','U','G') AND sp.name NOT LIKE '##%'"
-            )
-            logins = list(cur.fetchall())
+            if target.wants_probe("server_logins"):
+                cur.execute(
+                    "SELECT sp.name, sp.type_desc, sp.is_disabled, sp.default_database_name, "
+                    "CONVERT(varchar(85), sp.sid, 1) AS sid_hex, "
+                    "CONVERT(datetime2, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')) AS password_last_set, "
+                    "s.last_session_login, "
+                    "COALESCE(sl.is_policy_checked,     1) AS is_policy_checked, "
+                    "COALESCE(sl.is_expiration_checked, 1) AS is_expiration_checked "
+                    "FROM sys.server_principals sp "
+                    "LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id "
+                    "LEFT JOIN (SELECT login_name, MAX(login_time) AS last_session_login "
+                    "           FROM sys.dm_exec_sessions GROUP BY login_name) s "
+                    "       ON s.login_name = sp.name "
+                    "WHERE sp.type IN ('S','U','G') AND sp.name NOT LIKE '##%'"
+                )
+                logins = list(cur.fetchall())
 
             # ── Server role memberships ───────────────────────────────────────
-            cur.execute(
-                "SELECT r.name AS role_name, m.name AS member_name "
-                "FROM sys.server_role_members rm "
-                "JOIN sys.server_principals r ON rm.role_principal_id = r.principal_id "
-                "JOIN sys.server_principals m ON rm.member_principal_id = m.principal_id"
-            )
-            role_members = list(cur.fetchall())
-            role_map: dict[str, list[str]] = {}
-            for rm in role_members:
-                role_map.setdefault(rm["member_name"], []).append(rm["role_name"])
+            if target.wants_probe("server_role_members"):
+                cur.execute(
+                    "SELECT r.name AS role_name, m.name AS member_name "
+                    "FROM sys.server_role_members rm "
+                    "JOIN sys.server_principals r ON rm.role_principal_id = r.principal_id "
+                    "JOIN sys.server_principals m ON rm.member_principal_id = m.principal_id"
+                )
+                role_members = list(cur.fetchall())
+                for rm in role_members:
+                    role_map.setdefault(rm["member_name"], []).append(rm["role_name"])
 
             # ── Password policy (collected while connection is still open) ────
             if target.options.get("collect_password_policy"):
@@ -217,13 +221,19 @@ class MSSQLCollector(BaseCollector):
             conn.close()
 
         # ── Build accounts ────────────────────────────────────────────────────
-        probes_out = [
-            probe(
-                "server_principals",
+        probes_out = []
+        if target.wants_probe("server_logins"):
+            probes_out.append(probe(
+                "server_logins",
                 "sys.server_principals LEFT JOIN sys.sql_logins",
                 [dict(lo) for lo in logins],
-            )
-        ]
+            ))
+        if target.wants_probe("server_role_members"):
+            probes_out.append(probe(
+                "server_role_members",
+                "sys.server_role_members",
+                [dict(member) for member in role_members],
+            ))
         accounts: list[NormalizedAccount] = []
         for login in logins:
             name: str = login["name"]
@@ -301,6 +311,7 @@ class MSSQLCollector(BaseCollector):
             platform=self.platform,
             probes=probes_out,
             accounts=accounts,
+            account_enumeration_complete=target.wants_probe("server_logins"),
             password_policies=policies,
         )
 

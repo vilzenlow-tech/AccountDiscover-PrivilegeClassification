@@ -19,7 +19,6 @@ from app.models.enums import (
     EnabledStatus,
     InteractiveStatus,
     Platform,
-    PrincipalType,
 )
 
 
@@ -164,7 +163,7 @@ class CentOSCollector(LinuxSSHCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = CentOSCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     @staticmethod
     def _collect_policy_mock(target: Target) -> "list":

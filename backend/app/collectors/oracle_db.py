@@ -143,7 +143,7 @@ class OracleDBCollector(BaseCollector):
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         if not credential:
@@ -180,67 +180,74 @@ class OracleDBCollector(BaseCollector):
                     "connector options."
                 ) from exc
             raise
+        users: list[dict] = []
+        sys_privs: dict[str, list] = {}
+        role_privs: dict[str, list] = {}
+        profile_lifetime: dict[str, str] = {}
         try:
             cur = conn.cursor()
 
-            cur.execute("""
-                SELECT user_id, username, account_status, created, last_login, profile,
-                       oracle_maintained, common, expiry_date, lock_date
-                FROM dba_users
-                ORDER BY username
-            """)
-            users = []
-            for row in cur.fetchall():
-                users.append({
-                    "user_id": row[0],
-                    "username": row[1], "status": row[2],
-                    "created": row[3],            # datetime | None (kept raw)
-                    "last_login": row[4],         # datetime | None (kept raw)
-                    "profile": row[5],
-                    "oracle_maintained": row[6],
-                    "common": row[7],
-                    "expiry_date": row[8],        # password expiry datetime | None
-                    "lock_date": row[9],
-                })
+            if target.wants_probe("dba_users"):
+                cur.execute("""
+                    SELECT user_id, username, account_status, created, last_login, profile,
+                           oracle_maintained, common, expiry_date, lock_date
+                    FROM dba_users
+                    ORDER BY username
+                """)
+                for row in cur.fetchall():
+                    users.append({
+                        "user_id": row[0],
+                        "username": row[1], "status": row[2],
+                        "created": row[3],
+                        "last_login": row[4],
+                        "profile": row[5],
+                        "oracle_maintained": row[6],
+                        "common": row[7],
+                        "expiry_date": row[8],
+                        "lock_date": row[9],
+                    })
 
-            cur.execute("""
-                SELECT grantee, privilege, admin_option
-                FROM dba_sys_privs
-                ORDER BY grantee, privilege
-            """)
-            sys_privs: dict[str, list] = {}
-            for grantee, priv, admin in cur.fetchall():
-                sys_privs.setdefault(grantee, []).append({"privilege": priv, "admin_option": admin == "YES"})
+            if target.wants_probe("dba_sys_privs"):
+                cur.execute("""
+                    SELECT grantee, privilege, admin_option
+                    FROM dba_sys_privs
+                    ORDER BY grantee, privilege
+                """)
+                for grantee, priv, admin in cur.fetchall():
+                    sys_privs.setdefault(grantee, []).append({"privilege": priv, "admin_option": admin == "YES"})
 
-            cur.execute("""
-                SELECT grantee, granted_role, admin_option, default_role
-                FROM dba_role_privs
-                ORDER BY grantee, granted_role
-            """)
-            role_privs: dict[str, list] = {}
-            for grantee, role, admin, default in cur.fetchall():
-                role_privs.setdefault(grantee, []).append({"role": role, "admin_option": admin == "YES"})
+            if target.wants_probe("dba_role_privs"):
+                cur.execute("""
+                    SELECT grantee, granted_role, admin_option, default_role
+                    FROM dba_role_privs
+                    ORDER BY grantee, granted_role
+                """)
+                for grantee, role, admin, default in cur.fetchall():
+                    role_privs.setdefault(grantee, []).append({"role": role, "admin_option": admin == "YES"})
 
-            cur.execute("""
-                SELECT profile, limit
-                FROM dba_profiles
-                WHERE resource_name = 'PASSWORD_LIFE_TIME'
-            """)
-            profile_lifetime = {row[0]: row[1] for row in cur.fetchall()}
+            if target.wants_probe("dba_profiles"):
+                cur.execute("""
+                    SELECT profile, limit
+                    FROM dba_profiles
+                    WHERE resource_name = 'PASSWORD_LIFE_TIME'
+                """)
+                profile_lifetime = {row[0]: row[1] for row in cur.fetchall()}
 
         finally:
             conn.close()
 
-        probes_out = [
-            probe("dba_users", "SELECT * FROM dba_users",
+        probes_out = []
+        if target.wants_probe("dba_users"):
+            probes_out.append(probe("dba_users", "SELECT * FROM dba_users",
                   [{**u, "created": str(u["created"]) if u["created"] else None,
                     "last_login": str(u["last_login"]) if u["last_login"] else None,
                     "expiry_date": str(u["expiry_date"]) if u["expiry_date"] else None,
                     "lock_date": str(u["lock_date"]) if u["lock_date"] else None}
-                   for u in users]),
-            probe("dba_sys_privs",  "SELECT * FROM dba_sys_privs",  sys_privs),
-            probe("dba_role_privs", "SELECT * FROM dba_role_privs", role_privs),
-        ]
+                   for u in users]))
+        if target.wants_probe("dba_sys_privs"):
+            probes_out.append(probe("dba_sys_privs", "SELECT * FROM dba_sys_privs", sys_privs))
+        if target.wants_probe("dba_role_privs"):
+            probes_out.append(probe("dba_role_privs", "SELECT * FROM dba_role_privs", role_privs))
 
         accounts: list[NormalizedAccount] = []
         for u in users:
@@ -302,4 +309,4 @@ class OracleDBCollector(BaseCollector):
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=target.wants_probe("dba_users"))

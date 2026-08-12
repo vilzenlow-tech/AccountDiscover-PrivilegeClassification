@@ -218,7 +218,7 @@ class MySQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MySQLCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
         if not credential:
@@ -235,20 +235,23 @@ class MySQLCollector(BaseCollector):
         raw_history: str | None = None
         lab_login_events: dict[str, datetime] = {}
         lab_account_metadata: dict[str, tuple[PrincipalType | None, InteractiveStatus | None]] = {}
+        users: list[dict] = []
+        grants_map: dict[str, list[str]] = {}
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT User, Host, account_locked, plugin, password_expired, "
-                    "password_lifetime, password_last_changed FROM mysql.user"
-                )
-                users = cur.fetchall()
-                grants_map: dict[str, list[str]] = {}
-                for u in users:
-                    try:
-                        cur.execute(f"SHOW GRANTS FOR '{u['User']}'@'{u['Host']}'")
-                        grants_map[f"{u['User']}@{u['Host']}"] = [r[list(r.keys())[0]] for r in cur.fetchall()]
-                    except Exception:
-                        grants_map[f"{u['User']}@{u['Host']}"] = []
+                if target.wants_probe("mysql_users"):
+                    cur.execute(
+                        "SELECT User, Host, account_locked, plugin, password_expired, "
+                        "password_lifetime, password_last_changed FROM mysql.user"
+                    )
+                    users = cur.fetchall()
+                if target.wants_probe("mysql_grants"):
+                    for u in users:
+                        try:
+                            cur.execute(f"SHOW GRANTS FOR '{u['User']}'@'{u['Host']}'")
+                            grants_map[f"{u['User']}@{u['Host']}"] = [r[list(r.keys())[0]] for r in cur.fetchall()]
+                        except Exception:
+                            grants_map[f"{u['User']}@{u['Host']}"] = []
 
                 if target.options.get("collect_password_policy"):
                     # validate_password component/plugin variables
@@ -275,37 +278,40 @@ class MySQLCollector(BaseCollector):
                     except Exception:
                         pass
 
-                try:
-                    cur.execute(
-                        "SELECT account_name, last_login_at "
-                        "FROM adpct_lab_app.adpct_lab_account_login_events"
-                    )
-                    for row in cur.fetchall():
-                        login_at = MySQLCollector._coerce_lab_login_event(row.get("last_login_at"))
-                        if login_at:
-                            lab_login_events[str(row.get("account_name"))] = login_at
-                except Exception:
-                    lab_login_events = {}
+                if target.selected_probe_keys is None:
+                    try:
+                        cur.execute(
+                            "SELECT account_name, last_login_at "
+                            "FROM adpct_lab_app.adpct_lab_account_login_events"
+                        )
+                        for row in cur.fetchall():
+                            login_at = MySQLCollector._coerce_lab_login_event(row.get("last_login_at"))
+                            if login_at:
+                                lab_login_events[str(row.get("account_name"))] = login_at
+                    except Exception:
+                        lab_login_events = {}
 
-                try:
-                    cur.execute(
-                        "SELECT account_name, principal_type, interactive_status "
-                        "FROM adpct_lab_app.adpct_lab_account_metadata"
-                    )
-                    for row in cur.fetchall():
-                        lab_account_metadata[str(row.get("account_name"))] = MySQLCollector._coerce_lab_account_metadata(row)
-                except Exception:
-                    lab_account_metadata = {}
+                    try:
+                        cur.execute(
+                            "SELECT account_name, principal_type, interactive_status "
+                            "FROM adpct_lab_app.adpct_lab_account_metadata"
+                        )
+                        for row in cur.fetchall():
+                            lab_account_metadata[str(row.get("account_name"))] = MySQLCollector._coerce_lab_account_metadata(row)
+                    except Exception:
+                        lab_account_metadata = {}
         finally:
             conn.close()
 
-        probes_out = [
-            probe(
+        probes_out = []
+        if target.wants_probe("mysql_users"):
+            probes_out.append(probe(
                 "mysql_users",
-                "SELECT from mysql.user + SHOW GRANTS",
+                "SELECT from mysql.user",
                 MySQLCollector._json_safe_rows([dict(u) for u in users]),
-            )
-        ]
+            ))
+        if target.wants_probe("mysql_grants"):
+            probes_out.append(probe("mysql_grants", "SHOW GRANTS", grants_map))
         accounts = []
         for u in users:
             key = f"{u['User']}@{u['Host']}"
@@ -351,7 +357,7 @@ class MySQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MySQLCollector._collect_policy_live(raw_vp_vars, raw_lifetime, raw_history, target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=target.wants_probe("mysql_users"), password_policies=policies)
 
     @staticmethod
     def _collect_policy_live(

@@ -150,7 +150,7 @@ class PostgreSQLCollector(BaseCollector):
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         if not credential:
@@ -176,46 +176,51 @@ class PostgreSQLCollector(BaseCollector):
             f"user={credential.username} password={credential.secret or ''} "
             f"connect_timeout=20 sslmode={sslmode}"
         )
+        roles: list[dict] = []
+        memberships: list[dict] = []
         with psycopg.connect(conninfo, autocommit=True) as conn:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT oid, rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
-                           rolcanlogin, rolreplication, rolbypassrls,
-                           rolconnlimit, rolvaliduntil
-                    FROM pg_roles
-                    ORDER BY rolname
-                """)
-                roles = [
-                    {
-                        "oid": r[0], "rolname": r[1], "rolsuper": r[2], "rolinherit": r[3],
-                        "rolcreaterole": r[4], "rolcreatedb": r[5],
-                        "rolcanlogin": r[6], "rolreplication": r[7],
-                        "rolbypassrls": r[8], "rolconnlimit": r[9],
-                        "rolvaliduntil": str(r[10]) if r[10] else None,
-                    }
-                    for r in cur.fetchall()
-                ]
+                if target.wants_probe("pg_roles"):
+                    cur.execute("""
+                        SELECT oid, rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
+                               rolcanlogin, rolreplication, rolbypassrls,
+                               rolconnlimit, rolvaliduntil
+                        FROM pg_roles
+                        ORDER BY rolname
+                    """)
+                    roles = [
+                        {
+                            "oid": r[0], "rolname": r[1], "rolsuper": r[2], "rolinherit": r[3],
+                            "rolcreaterole": r[4], "rolcreatedb": r[5],
+                            "rolcanlogin": r[6], "rolreplication": r[7],
+                            "rolbypassrls": r[8], "rolconnlimit": r[9],
+                            "rolvaliduntil": str(r[10]) if r[10] else None,
+                        }
+                        for r in cur.fetchall()
+                    ]
 
-                cur.execute("""
-                    SELECT m.rolname AS member, p.rolname AS roleid, am.admin_option
-                    FROM pg_auth_members am
-                    JOIN pg_roles m ON m.oid = am.member
-                    JOIN pg_roles p ON p.oid = am.roleid
-                    ORDER BY roleid, member
-                """)
-                memberships = [
-                    {"member": r[0], "roleid": r[1], "admin_option": r[2]}
-                    for r in cur.fetchall()
-                ]
+                if target.wants_probe("pg_auth_members"):
+                    cur.execute("""
+                        SELECT m.rolname AS member, p.rolname AS roleid, am.admin_option
+                        FROM pg_auth_members am
+                        JOIN pg_roles m ON m.oid = am.member
+                        JOIN pg_roles p ON p.oid = am.roleid
+                        ORDER BY roleid, member
+                    """)
+                    memberships = [
+                        {"member": r[0], "roleid": r[1], "admin_option": r[2]}
+                        for r in cur.fetchall()
+                    ]
 
         member_map: dict[str, list[str]] = {}
         for m in memberships:
             member_map.setdefault(m["member"], []).append(m["roleid"])
 
-        probes_out = [
-            probe("pg_roles",       "SELECT * FROM pg_roles",       roles),
-            probe("pg_auth_members","SELECT * FROM pg_auth_members", memberships),
-        ]
+        probes_out = []
+        if target.wants_probe("pg_roles"):
+            probes_out.append(probe("pg_roles", "SELECT * FROM pg_roles", roles))
+        if target.wants_probe("pg_auth_members"):
+            probes_out.append(probe("pg_auth_members", "SELECT * FROM pg_auth_members", memberships))
 
         accounts: list[NormalizedAccount] = []
         for r in roles:
@@ -261,4 +266,4 @@ class PostgreSQLCollector(BaseCollector):
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=target.wants_probe("pg_roles"))

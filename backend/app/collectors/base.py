@@ -38,6 +38,12 @@ class Target:
     port: int | None
     platform: Platform
     options: dict = field(default_factory=dict)
+    # None means an unnarrowed full scan. Any frozenset, including an empty
+    # one, is an explicitly narrowed plan validated by the scan service.
+    selected_probe_keys: frozenset[str] | None = None
+
+    def wants_probe(self, probe_key: str) -> bool:
+        return self.selected_probe_keys is None or probe_key in self.selected_probe_keys
 
 
 @dataclass
@@ -195,7 +201,7 @@ class CollectionResult:
     warnings: list[str] = field(default_factory=list)
     # False means account-producing probes returned only a partial view. The
     # inventory remains useful, but absence-based lifecycle transitions are unsafe.
-    account_enumeration_complete: bool = True
+    account_enumeration_complete: bool = False
     # Set by SSH collectors on live runs: SHA-256 host-key fingerprint observed
     # during the session (base64, no padding).  The scan service persists this
     # back to asset.ssh_host_fingerprint for TOFU verification on future scans.
@@ -223,8 +229,24 @@ class BaseCollector(abc.ABC):
                     f"Mock collectors are not permitted when APP_ENV={settings.env}. "
                     "Use COLLECTOR_MODE=live or mark the scan failed with the real configuration state."
                 )
-            return self.collect_mock(target)
-        return self.collect_live(target, credential)
+            result = self.collect_mock(target)
+        else:
+            result = self.collect_live(target, credential)
+        if target.selected_probe_keys is not None:
+            result.probes = [
+                probe for probe in result.probes if target.wants_probe(probe.probe_key)
+            ]
+        required_results = {
+            probe.probe_key: probe
+            for probe in result.probes
+            if probe.probe_key in self.account_enumeration_probes
+        }
+        if any(
+            key not in required_results or required_results[key].exit_code != 0
+            for key in self.account_enumeration_probes
+        ):
+            result.account_enumeration_complete = False
+        return result
 
     # Subclasses must implement both, but live may raise NotImplementedError in
     # the first release for platforms where live code is still being certified.

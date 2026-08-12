@@ -36,6 +36,7 @@ class SolarisCollector(BaseCollector):
         "prof_attr",
         "lastlog",
     )
+    account_enumeration_probes = ("getent_passwd",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         passwd_raw = [
@@ -225,7 +226,7 @@ class SolarisCollector(BaseCollector):
                 )
             )
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
         if not credential:
@@ -234,19 +235,39 @@ class SolarisCollector(BaseCollector):
         from app.collectors.base import Credential
         port = target.port or 22
         expected_fp = target.options.get("ssh_host_fingerprint")
+        passwd_raw: list[str] = []
+        group_raw: list[str] = []
+        shadow_raw: list[str] = []
+        user_attr_raw: list[str] = []
+        prof_attr_raw: list[str] = []
+        passwd_result = None
         with SSHRunner(hostname=target.ip_address or target.hostname, port=port,
                        username=credential.username,
                        password=credential.secret if credential.auth_method != "key" else None,
                        pkey_str=credential.secret if credential.auth_method == "key" else None,
                        expected_fingerprint=expected_fp or None) as ssh:
             observed_fp = ssh.observed_fingerprint
-            passwd_raw = [l for l in ssh.run("getent passwd").splitlines() if l.strip()]
-            group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
-            shadow_raw = ssh.run("awk -F: '{print $1,$2}' /etc/shadow 2>/dev/null || true").splitlines()
-            user_attr_raw = ssh.run("cat /etc/user_attr 2>/dev/null || true").splitlines()
-            prof_attr_raw = ssh.run("cat /etc/security/prof_attr 2>/dev/null || true").splitlines()
-            sudoers_main = ssh.run("cat /etc/sudoers 2>/dev/null || true")
-            lastlog_text = ssh.run("last -n 50 2>/dev/null || true")
+            if target.wants_probe("getent_passwd"):
+                passwd_result = ssh.run_result("getent passwd")
+                passwd_raw = [
+                    line
+                    for line in passwd_result.stdout.splitlines()
+                    if line.strip()
+                ]
+            if target.wants_probe("getent_group"):
+                group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
+            if target.wants_probe("shadow_status"):
+                shadow_raw = ssh.run("awk -F: '{print $1,$2}' /etc/shadow 2>/dev/null || true").splitlines()
+            if target.wants_probe("user_attr"):
+                user_attr_raw = ssh.run("cat /etc/user_attr 2>/dev/null || true").splitlines()
+            if target.wants_probe("prof_attr"):
+                prof_attr_raw = ssh.run("cat /etc/security/prof_attr 2>/dev/null || true").splitlines()
+            if target.wants_probe("sudoers"):
+                ssh.run("cat /etc/sudoers 2>/dev/null || true")
+            if target.wants_probe("lastlog"):
+                ssh.run("last -n 50 2>/dev/null || true")
+            if target.wants_probe("auth_attr"):
+                ssh.run("cat /etc/security/auth_attr 2>/dev/null || true")
         shadow_status: dict[str, str] = {}
         for line in shadow_raw:
             parts = line.split(None, 1)
@@ -266,17 +287,29 @@ class SolarisCollector(BaseCollector):
                         attrs[k] = v
                 user_attr[parts[0]] = attrs
         broad_profiles = {"Primary Administrator", "All"}
-        probes_out = [
-            probe("getent_passwd", "getent passwd", passwd_raw),
-            probe("user_attr", "cat /etc/user_attr", user_attr),
-        ]
+        probes_out = []
+        if target.wants_probe("getent_passwd"):
+            probes_out.append(
+                probe(
+                    "getent_passwd",
+                    "getent passwd",
+                    passwd_raw,
+                    exit_code=passwd_result.exit_code,
+                    stderr=passwd_result.stderr or None,
+                )
+            )
+        if target.wants_probe("user_attr"):
+            probes_out.append(probe("user_attr", "cat /etc/user_attr", user_attr))
         accounts = []
         for line in passwd_raw:
             parts = line.split(":")
             if len(parts) < 7:
                 continue
             name, _, uid, gid, gecos, home, shell = parts[:7]
-            uid_i, gid_i = int(uid), int(gid)
+            try:
+                uid_i, gid_i = int(uid), int(gid)
+            except ValueError:
+                continue
             enabled = EnabledStatus.enabled if shadow_status.get(name, "PS") == "PS" else EnabledStatus.locked
             interactive = InteractiveStatus.interactive if shell in ("/bin/bash", "/bin/sh") else InteractiveStatus.non_interactive
             ents = []
@@ -295,5 +328,10 @@ class SolarisCollector(BaseCollector):
             platform=self.platform,
             probes=probes_out,
             accounts=accounts,
+            account_enumeration_complete=(
+                passwd_result is not None
+                and passwd_result.exit_code == 0
+                and bool(accounts)
+            ),
             observed_ssh_fingerprint=observed_fp,
         )

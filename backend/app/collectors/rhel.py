@@ -30,6 +30,7 @@ class RHELCollector(BaseCollector):
     """
 
     platform = Platform.rhel
+    _source_type = "linux_local"
 
     # Probe definitions exposed for scan profile "probe_selection".
     probes = (
@@ -232,17 +233,21 @@ class RHELCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = RHELCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
+        if target.selected_probe_keys is not None:
+            from app.collectors._linux_ssh import LinuxSSHCollector
+
+            return LinuxSSHCollector.collect_live(self, target, credential)
         if not credential:
             raise RuntimeError(f"Live scan of {target.hostname} requires a credential.")
         from app.collectors._ssh import SSHRunner
-        from datetime import datetime, timezone
         port = target.port or 22
         auth_method = credential.auth_method or "password"
         expected_fp = target.options.get("ssh_host_fingerprint")
         policy_raw_texts: dict[str, str] = {}
+        passwd_result = None
         with SSHRunner(
             hostname=target.ip_address or target.hostname,
             port=port,
@@ -252,7 +257,10 @@ class RHELCollector(BaseCollector):
             expected_fingerprint=expected_fp or None,
         ) as ssh:
             observed_fp = ssh.observed_fingerprint
-            passwd_raw = [l for l in ssh.run("getent passwd").splitlines() if l.strip()]
+            passwd_result = ssh.run_result("getent passwd")
+            passwd_raw = [
+                line for line in passwd_result.stdout.splitlines() if line.strip()
+            ]
             group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
             # Fields: 1 user, 2 pw, 3 lastchg, 5 max, 8 expire. Colon-joined so
             # empty fields survive (space-joined awk output collapses them).
@@ -314,7 +322,13 @@ class RHELCollector(BaseCollector):
         login_map = merge_login_evidence(lastlog_map, wtmp_map, authlog_map)
 
         probes_out = [
-            probe("getent_passwd", "getent passwd", passwd_raw),
+            probe(
+                "getent_passwd",
+                "getent passwd",
+                passwd_raw,
+                exit_code=passwd_result.exit_code,
+                stderr=passwd_result.stderr or None,
+            ),
             probe("getent_group", "getent group", group_raw),
             probe(
                 "shadow_status",
@@ -337,7 +351,10 @@ class RHELCollector(BaseCollector):
             if len(parts) < 7:
                 continue
             name, _, uid, gid, gecos, home, shell = parts[:7]
-            uid_i, gid_i = int(uid), int(gid)
+            try:
+                uid_i, gid_i = int(uid), int(gid)
+            except ValueError:
+                continue
             principal_type = self._classify_principal(name, shell, uid_i)
             from datetime import UTC as _UTC, datetime as _dt, timedelta as _td
 
@@ -424,6 +441,9 @@ class RHELCollector(BaseCollector):
             platform=self.platform,
             probes=probes_out,
             accounts=accounts,
+            account_enumeration_complete=(
+                passwd_result.exit_code == 0 and bool(accounts)
+            ),
             observed_ssh_fingerprint=observed_fp,
             password_policies=policies,
         )

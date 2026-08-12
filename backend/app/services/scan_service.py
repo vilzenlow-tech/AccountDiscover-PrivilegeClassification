@@ -20,13 +20,13 @@ from app.config import get_settings
 from app.models.account import Account, AccountEntitlement, DiscoveryResultRaw
 from app.models.asset import Asset
 from app.models.enums import (
+    PRIVILEGE_SEVERITY,
     AuthSource,
     CredentialMode,
     EnabledStatus,
     InteractiveStatus,
     JobStatus,
     Platform,
-    PRIVILEGE_SEVERITY,
     PrincipalType,
     PrivilegeClass,
     ScanType,
@@ -38,9 +38,10 @@ from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
 from app.services.activity import compute_activity_status
 from app.services.lifecycle import (
-    enumeration_is_authoritative,
+    collection_is_authoritative,
     load_prior_account_state,
     record_lifecycle_events,
+    validated_probe_keys,
 )
 
 log = structlog.get_logger("adpct.scan")
@@ -107,8 +108,9 @@ def _resolve_credential(db: Session, asset: Asset):
     if get_settings().collector_mode == "mock":
         return None
 
-    from app.models.connector import Connector, Credential as CredModel
     from app.collectors.base import Credential as CollectorCredential
+    from app.models.connector import Connector
+    from app.models.connector import Credential as CredModel
     from app.services.vault import get_vault
 
     # Prefer connector explicitly assigned to asset via connector_id column, then tags fallback.
@@ -304,7 +306,8 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             (job_row.scope or {}).get("credential_mode", CredentialMode.asset.value)
         ) if job_row else CredentialMode.asset
 
-        from app.collectors.base import Target as CollectorTarget, Credential as CollectorCredential
+        from app.collectors.base import Credential as CollectorCredential
+        from app.collectors.base import Target as CollectorTarget
         # Start with asset tags, then layer in connector-level options (sslmode,
         # dbname, service_name, etc.) so collectors can read them via target.options.
         target_opts = dict(asset.tags or {})
@@ -325,6 +328,14 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             options=target_opts,
         )
         collector = get_collector(asset.platform)
+        profile_row = (
+            db.get(ScanProfile, job_row.profile_id)
+            if job_row and job_row.profile_id
+            else None
+        )
+        probe_selection = profile_row.probe_selection if profile_row else None
+        selected_probe_keys = validated_probe_keys(probe_selection)
+        ct.selected_probe_keys = selected_probe_keys
         cred_obj = None if credential_mode == CredentialMode.none else _resolve_credential(db, asset)
         result: CollectionResult = collector.collect(ct, credential=cred_obj)
 
@@ -366,11 +377,6 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             target_row.duration_ms = int(
                 (target_row.finished_at - target_row.started_at).total_seconds() * 1000
             )
-        profile_row = (
-            db.get(ScanProfile, job_row.profile_id)
-            if job_row and job_row.profile_id
-            else None
-        )
         db.flush()
         lifecycle_counts: dict[str, int] = {}
         lifecycle_status = "success"
@@ -385,10 +391,12 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
                 job_id=target_row.job_id,
                 job_target_id=target_row.id,
                 collection_mode=get_settings().collector_mode,
-                probe_selection_active=bool(profile_row and profile_row.probe_selection),
-                enumeration_authoritative=enumeration_is_authoritative(
-                    profile_row.probe_selection if profile_row else None,
+                probe_selection_active=selected_probe_keys is not None,
+                enumeration_authoritative=collection_is_authoritative(
+                    probe_selection,
                     getattr(collector, "account_enumeration_probes", ()),
+                    result.probes,
+                    account_enumeration_complete=result.account_enumeration_complete,
                 ),
                 account_enumeration_complete=result.account_enumeration_complete,
                 is_first_scan=is_first_scan,
@@ -864,8 +872,8 @@ def _generate_password_never_expires_findings(
 
     Returns the count of new findings written.
     """
-    from app.models.password_policy import AccountPolicyException, PasswordPolicyFinding
     from app.models.enums import PolicyFindingReviewState, PolicyFindingSeverity
+    from app.models.password_policy import AccountPolicyException, PasswordPolicyFinding
 
     _PRIV_CLASSES = {
         PrivilegeClass.full_admin,

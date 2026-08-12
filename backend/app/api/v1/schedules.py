@@ -4,8 +4,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
 from apscheduler.triggers.cron import CronTrigger
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -55,37 +55,53 @@ def enable_default_schedule(
     db: Session = Depends(get_db),
     p: Principal = Depends(require_roles("admin", "security_analyst")),
 ):
-    """Create the default daily discovery schedule covering all enabled assets."""
-    existing = (
-        db.query(ScheduledScan)
-        .filter(ScheduledScan.name == DEFAULT_DISCOVERY_NAME)
-        .first()
-    )
-    if existing is not None:
-        raise HTTPException(409, "The default discovery schedule already exists")
-
+    """Create or repair the canonical daily discovery schedule."""
     profile = (
         db.query(ScanProfile)
         .filter(ScanProfile.name == "Full Scan")
         .first()
-    ) or db.query(ScanProfile).order_by(ScanProfile.created_at.asc()).first()
-    if profile is None:
+    )
+    if profile is None or profile.platforms or profile.probe_selection not in (None, {}):
         raise HTTPException(
             400,
-            "No scan profile exists. Seed the default profiles first "
+            "No unrestricted Full Scan profile exists. Seed or repair the default profiles first "
             "(POST /api/v1/scan-profiles/seed-defaults).",
         )
 
-    schedule = ScheduledScan(
-        name=DEFAULT_DISCOVERY_NAME,
-        description="Created from the lifecycle detection-readiness prompt.",
-        cron=DEFAULT_DISCOVERY_CRON,
-        profile_id=profile.id,
-        scope={"all_enabled": True},
-        enabled=True,
-        requires_approval=False,
-        next_run_at=_next_run_for(DEFAULT_DISCOVERY_CRON),
+    schedule = (
+        db.query(ScheduledScan)
+        .filter(ScheduledScan.name == DEFAULT_DISCOVERY_NAME)
+        .first()
     )
+    if schedule is not None:
+        already_correct = (
+            schedule.profile_id == profile.id
+            and schedule.cron == DEFAULT_DISCOVERY_CRON
+            and schedule.scope == {"all_enabled": True}
+            and schedule.enabled is True
+            and schedule.requires_approval is False
+            and schedule.next_run_at is not None
+        )
+        if already_correct:
+            raise HTTPException(409, "The default discovery schedule already exists")
+        schedule.description = "Created from the lifecycle detection-readiness prompt."
+        schedule.cron = DEFAULT_DISCOVERY_CRON
+        schedule.profile_id = profile.id
+        schedule.scope = {"all_enabled": True}
+        schedule.enabled = True
+        schedule.requires_approval = False
+        schedule.next_run_at = _next_run_for(DEFAULT_DISCOVERY_CRON)
+    else:
+        schedule = ScheduledScan(
+            name=DEFAULT_DISCOVERY_NAME,
+            description="Created from the lifecycle detection-readiness prompt.",
+            cron=DEFAULT_DISCOVERY_CRON,
+            profile_id=profile.id,
+            scope={"all_enabled": True},
+            enabled=True,
+            requires_approval=False,
+            next_run_at=_next_run_for(DEFAULT_DISCOVERY_CRON),
+        )
     try:
         db.add(schedule)
         db.flush()

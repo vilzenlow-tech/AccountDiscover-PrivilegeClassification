@@ -45,6 +45,24 @@ def _active_rules(db: Session) -> list[ExpectedAccountRule]:
 _NOTIFY_SEVERITY = {EventRisk.critical: "critical", EventRisk.high: "warning"}
 
 
+def validated_probe_keys(probe_selection: object) -> frozenset[str] | None:
+    """Validate persisted profile JSON and return its narrowing plan.
+
+    Only ``None`` and an empty dictionary are full scans. Falsey values of any
+    other shape are malformed rather than aliases for unrestricted execution.
+    """
+    if probe_selection is None or probe_selection == {}:
+        return None
+    if not isinstance(probe_selection, dict):
+        raise ValueError("Malformed probe selection: expected an object")
+    selected = probe_selection.get("probes")
+    if not isinstance(selected, list) or not all(
+        isinstance(probe, str) for probe in selected
+    ):
+        raise ValueError("Malformed probe selection: 'probes' must be a list of strings")
+    return frozenset(selected)
+
+
 def enumeration_is_authoritative(
     probe_selection: dict | None,
     required_probes: tuple[str, ...],
@@ -56,20 +74,36 @@ def enumeration_is_authoritative(
     list. Anything unrecognised fails closed: a false 'account deleted' is a
     fire drill that teaches people to ignore the report.
     """
-    if probe_selection is None:
-        return True
-    if not isinstance(probe_selection, dict):
+    try:
+        selected = validated_probe_keys(probe_selection)
+    except ValueError:
         return False
-    if not probe_selection:
+    if selected is None:
         return True
-    selected = probe_selection.get("probes")
-    if not isinstance(selected, list) or not all(
-        isinstance(probe, str) for probe in selected
-    ):
-        return False
     if not required_probes:
         return False
-    return set(required_probes).issubset(set(selected))
+    return set(required_probes).issubset(selected)
+
+
+def collection_is_authoritative(
+    probe_selection: object,
+    required_probes: tuple[str, ...],
+    probe_results: list,
+    *,
+    account_enumeration_complete: bool,
+) -> bool:
+    """Require configured coverage, successful evidence, and completeness."""
+    if account_enumeration_complete is not True:
+        return False
+    if not required_probes or not enumeration_is_authoritative(
+        probe_selection, required_probes
+    ):
+        return False
+    for required in required_probes:
+        matching = [result for result in probe_results if result.probe_key == required]
+        if not matching or any(result.exit_code != 0 for result in matching):
+            return False
+    return True
 
 
 def _asset_rule_tags(asset) -> dict:
@@ -136,7 +170,7 @@ def record_lifecycle_events(
     connector_agent_result_id=None,
     collection_mode: str | None,
     probe_selection_active: bool,
-    enumeration_authoritative: bool = False,
+    enumeration_authoritative: bool | None = None,
     account_enumeration_complete: bool = True,
     is_first_scan: bool,
     now: datetime,
@@ -145,9 +179,15 @@ def record_lifecycle_events(
     observed: dict[AccountKey, str | None] = {
         (account.account_name, account.auth_source): account.native_id for account in accounts
     }
-    # A narrowed scan may still be authoritative for accounts when it ran every
-    # probe the collector needs for a complete list (see Task 5 rationale).
-    full_enumeration = (not probe_selection_active) or enumeration_authoritative
+    # Service-boundary callers pass actual probe authority. The None fallback
+    # preserves the legacy direct-call contract for connector/test callers that
+    # can only declare whether their payload was narrowed.
+    full_enumeration = (
+        not probe_selection_active
+        if enumeration_authoritative is None
+        else enumeration_authoritative
+    )
+    destructive = full_enumeration and account_enumeration_complete
     authoritative = record_observation(
         db,
         asset_id=asset.id,
@@ -272,11 +312,7 @@ def record_lifecycle_events(
         db.flush()
         return counts
 
-    detect_renames = (
-        asset.platform in RENAME_DETECTION_PLATFORMS
-        and full_enumeration
-        and account_enumeration_complete
-    )
+    detect_renames = asset.platform in RENAME_DETECTION_PLATFORMS and destructive
     diff = diff_accounts(
         observed,
         prior.known,
@@ -344,7 +380,7 @@ def record_lifecycle_events(
     for key in sorted(diff.replaced, key=lambda item: (item[0], item[1].value)):
         account = by_key[key]
         snapshot = prior.snapshots.get(key)
-        if key not in prior.previously_gone:
+        if destructive and key not in prior.previously_gone:
             emit(
                 LifecycleEventType.disappeared,
                 account,
@@ -388,7 +424,6 @@ def record_lifecycle_events(
             old.lifecycle_state = "disappeared"
         account.lifecycle_state = "present"
 
-    destructive = full_enumeration and account_enumeration_complete
     if destructive:
         for key in sorted(diff.disappeared, key=lambda item: (item[0], item[1].value)):
             gone = (

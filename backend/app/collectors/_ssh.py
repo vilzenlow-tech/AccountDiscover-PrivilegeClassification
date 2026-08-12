@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+from dataclasses import dataclass
+
 import structlog
 
 log = structlog.get_logger("adpct.ssh")
@@ -20,6 +22,15 @@ log = structlog.get_logger("adpct.ssh")
 
 class SSHHostKeyMismatch(RuntimeError):
     """Raised when the remote host key does not match the stored fingerprint."""
+
+
+@dataclass(frozen=True)
+class SSHCommandResult:
+    """Remote output paired with the server-reported command status."""
+
+    stdout: str
+    stderr: str
+    exit_code: int
 
 
 class SSHRunner:
@@ -102,13 +113,22 @@ class SSHRunner:
                 tofu="first_use" if self._expected_fp is None else "verified",
             )
 
-    def run(self, cmd: str, timeout: int = 30) -> str:
+    def run_result(self, cmd: str, timeout: int = 30) -> SSHCommandResult:
         _, stdout, stderr = self._client.exec_command(cmd, timeout=timeout)
         out = stdout.read().decode("utf-8", errors="replace")
         err = stderr.read().decode("utf-8", errors="replace")
+        exit_code = stdout.channel.recv_exit_status()
         if err.strip():
-            log.debug("ssh.stderr", cmd=cmd[:80], stderr=err[:200])
-        return out
+            log.debug(
+                "ssh.stderr",
+                cmd=cmd[:80],
+                stderr=err[:200],
+                exit_code=exit_code,
+            )
+        return SSHCommandResult(stdout=out, stderr=err, exit_code=exit_code)
+
+    def run(self, cmd: str, timeout: int = 30) -> str:
+        return self.run_result(cmd, timeout=timeout).stdout
 
     def __enter__(self) -> "SSHRunner":
         return self

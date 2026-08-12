@@ -658,7 +658,12 @@ class WindowsCollector(BaseCollector):
         "user_rights_assignment",
         "logon_type_history",
     )
-    account_enumeration_probes = ("get_localusers",)
+    account_enumeration_probes = (
+        "get_localusers",
+        "get_localgroups_members",
+        "services_runas",
+        "scheduled_tasks_runas",
+    )
 
     # ── Mock collection ───────────────────────────────────────────────────────
 
@@ -814,7 +819,7 @@ class WindowsCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = WindowsCollector._collect_policy_mock(target, users_raw)
-        return CollectionResult(platform=self.platform, probes=probe_results, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probe_results, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     # ── Live collection ───────────────────────────────────────────────────────
 
@@ -848,7 +853,9 @@ class WindowsCollector(BaseCollector):
         )
 
         warnings: list[str] = []
-        enumeration_complete = True
+        enumeration_complete = all(
+            target.wants_probe(key) for key in self.account_enumeration_probes
+        )
 
         def _run(
             script: str, label: str, *, account_identity_probe: bool = False
@@ -883,21 +890,30 @@ class WindowsCollector(BaseCollector):
                 warnings.append(f"{label} returned invalid JSON")
                 return None
 
-        users_raw = _run(_PS_USERS, "Get-LocalUser", account_identity_probe=True) or []
+        users_raw = (
+            _run(_PS_USERS, "Get-LocalUser", account_identity_probe=True) or []
+            if target.wants_probe("get_localusers")
+            else []
+        )
         if isinstance(users_raw, dict):
             users_raw = [users_raw]
         if not users_raw:
             enumeration_complete = False
             warnings.append("Get-LocalUser returned an empty account enumeration")
 
-        groups_data = _run(
-            _PS_GROUPS, "Get-LocalGroupMember", account_identity_probe=True
-        ) or {}
+        groups_data = (
+            _run(_PS_GROUPS, "Get-LocalGroupMember", account_identity_probe=True) or {}
+            if target.wants_probe("get_localgroups_members")
+            else {}
+        )
         if not isinstance(groups_data, dict):
             groups_data = {}
-        ad_groups_data = _run(
-            _PS_AD_GROUPS, "ActiveDirectory group expansion", account_identity_probe=True
-        ) or {}
+        ad_groups_data = (
+            _run(_PS_AD_GROUPS, "ActiveDirectory group expansion", account_identity_probe=True)
+            or {}
+            if target.wants_probe("get_localgroups_members")
+            else {}
+        )
         if isinstance(ad_groups_data, dict) and ad_groups_data.get("groups"):
             groups = groups_data.setdefault("groups", {})
             errors = groups_data.setdefault("errors", {})
@@ -931,31 +947,40 @@ class WindowsCollector(BaseCollector):
                 + ", ".join(sorted(str(key) for key in expansion_errors)[:10])
             )
 
-        svcs_raw = _run(
-            _PS_SERVICES, "Get-CimInstance Win32_Service", account_identity_probe=True
-        ) or []
+        svcs_raw = (
+            _run(_PS_SERVICES, "Get-CimInstance Win32_Service", account_identity_probe=True)
+            or []
+            if target.wants_probe("services_runas")
+            else []
+        )
         if isinstance(svcs_raw, dict):
             svcs_raw = [svcs_raw]
 
-        tasks_raw = _run(_PS_TASKS, "Get-ScheduledTask", account_identity_probe=True) or []
+        tasks_raw = (
+            _run(_PS_TASKS, "Get-ScheduledTask", account_identity_probe=True) or []
+            if target.wants_probe("scheduled_tasks_runas")
+            else []
+        )
         if isinstance(tasks_raw, dict):
             tasks_raw = [tasks_raw]
 
         # Interactive classification probes (best-effort; failures are silent)
         user_rights_data: dict = {}
         logon_types_data: dict = {}
-        try:
-            raw = _run(_PS_USER_RIGHTS, "user-right assignments")
-            if isinstance(raw, dict):
-                user_rights_data = raw
-        except Exception:
-            pass
-        try:
-            raw = _run(_PS_LOGON_TYPES, "event logon types")
-            if isinstance(raw, dict):
-                logon_types_data = raw
-        except Exception:
-            pass
+        if target.wants_probe("user_rights_assignment"):
+            try:
+                raw = _run(_PS_USER_RIGHTS, "user-right assignments")
+                if isinstance(raw, dict):
+                    user_rights_data = raw
+            except Exception:
+                pass
+        if target.wants_probe("logon_type_history"):
+            try:
+                raw = _run(_PS_LOGON_TYPES, "event logon types")
+                if isinstance(raw, dict):
+                    logon_types_data = raw
+            except Exception:
+                pass
 
         hostname: str = (
             groups_data.get("hostname")
@@ -969,6 +994,10 @@ class WindowsCollector(BaseCollector):
             user_rights_data=user_rights_data,
             logon_types_data=logon_types_data,
         )
+        if target.selected_probe_keys is not None:
+            probe_results = [
+                result for result in probe_results if target.wants_probe(result.probe_key)
+            ]
         policies = []
         if target.options.get("collect_password_policy"):
             try:

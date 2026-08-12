@@ -25,6 +25,7 @@ from app.models.enums import (
 class AIXCollector(BaseCollector):
     platform = Platform.aix
     probes = ("lsuser", "lsgroup", "lsrole", "lsauth", "chuser_account_locked", "last")
+    account_enumeration_probes = ("lsuser",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         lsuser = {
@@ -125,7 +126,7 @@ class AIXCollector(BaseCollector):
                     entitlements=ents,
                 )
             )
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
         if not credential:
@@ -133,26 +134,47 @@ class AIXCollector(BaseCollector):
         from app.collectors._ssh import SSHRunner
         port = target.port or 22
         expected_fp = target.options.get("ssh_host_fingerprint")
+        lsuser_result = None
         with SSHRunner(hostname=target.ip_address or target.hostname, port=port,
                        username=credential.username,
                        password=credential.secret if credential.auth_method != "key" else None,
                        pkey_str=credential.secret if credential.auth_method == "key" else None,
                        expected_fingerprint=expected_fp or None) as ssh:
             observed_fp = ssh.observed_fingerprint
-            lsuser_raw = ssh.run("lsuser -a id account_locked groups roles ALL 2>/dev/null || true").splitlines()
-            lsgroup_raw = ssh.run("lsgroup -a users ALL 2>/dev/null || true").splitlines()
-        probes_out = [probe("lsuser", "lsuser ALL", lsuser_raw)]
+            if target.wants_probe("lsuser"):
+                lsuser_result = ssh.run_result(
+                    "lsuser -a id account_locked groups roles ALL"
+                )
+                lsuser_raw = lsuser_result.stdout.splitlines()
+            else:
+                lsuser_raw = []
+            if target.wants_probe("lsgroup"):
+                ssh.run("lsgroup -a users ALL 2>/dev/null || true")
+        probes_out = []
+        if lsuser_result is not None:
+            probes_out.append(
+                probe(
+                    "lsuser",
+                    "lsuser ALL",
+                    lsuser_raw,
+                    exit_code=lsuser_result.exit_code,
+                    stderr=lsuser_result.stderr or None,
+                )
+            )
         accounts = []
         for line in lsuser_raw:
-            if not line.strip() or ":" not in line:
+            if not line.strip():
                 continue
-            name = line.split()[0]
+            name = line.split()[0].rstrip(":")
             attrs: dict[str, str] = {}
             for token in line.split()[1:]:
                 if "=" in token:
                     k, v = token.split("=", 1)
                     attrs[k] = v
-            uid_i = int(attrs.get("id", 0))
+            try:
+                uid_i = int(attrs["id"])
+            except (KeyError, ValueError):
+                continue
             locked = attrs.get("account_locked", "false").lower() in ("true", "1", "yes")
             roles = [r for r in attrs.get("roles", "").split(",") if r]
             enabled = EnabledStatus.locked if locked else EnabledStatus.enabled
@@ -168,5 +190,10 @@ class AIXCollector(BaseCollector):
             platform=self.platform,
             probes=probes_out,
             accounts=accounts,
+            account_enumeration_complete=(
+                lsuser_result is not None
+                and lsuser_result.exit_code == 0
+                and bool(accounts)
+            ),
             observed_ssh_fingerprint=observed_fp,
         )

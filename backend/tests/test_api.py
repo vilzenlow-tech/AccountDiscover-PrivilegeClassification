@@ -235,6 +235,30 @@ class TestAuth:
 
 
 class TestAccountInventoryProfile:
+    def test_production_seed_includes_canonical_detection_profiles(self):
+        from app.seed import SCAN_PROFILES
+
+        seeded = {profile["name"]: profile for profile in SCAN_PROFILES}
+        assert seeded["Full Scan"]["platforms"] == []
+        assert seeded["Full Scan"].get("probe_selection") is None
+        assert seeded["Account Inventory"]["probe_selection"] == {
+            "probes": [
+                "getent_passwd",
+                "lsuser",
+                "passwd",
+                "get_localusers",
+                "get_localgroups_members",
+                "services_runas",
+                "scheduled_tasks_runas",
+                "dba_users",
+                "server_logins",
+                "mysql_users",
+                "pg_roles",
+                "list_users",
+                "acl_list",
+            ]
+        }
+
     def test_seed_defaults_creates_account_inventory_profile(self, client, admin_token):
         headers = {"Authorization": f"Bearer {admin_token}"}
         client.post("/api/v1/scan-profiles/seed-defaults", headers=headers)
@@ -258,31 +282,38 @@ class TestAccountInventoryProfile:
         assert profile["probe_selection"] == {
             "probes": [
                 "getent_passwd",
+                "lsuser",
+                "passwd",
                 "get_localusers",
+                "get_localgroups_members",
+                "services_runas",
+                "scheduled_tasks_runas",
                 "dba_users",
                 "server_logins",
                 "mysql_users",
                 "pg_roles",
                 "list_users",
+                "acl_list",
             ]
         }
         full_scan = next(p for p in r.json()["items"] if p["name"] == "Full Scan")
         assert full_scan["probe_selection"] is None
 
-    def test_account_inventory_selection_is_authoritative_for_linux(
+    def test_account_inventory_selection_is_authoritative_for_every_collector(
         self, client, admin_token
     ):
-        from app.collectors import get_collector
+        from app.collectors import COLLECTOR_REGISTRY, get_collector
         from app.services.lifecycle import enumeration_is_authoritative
 
         headers = {"Authorization": f"Bearer {admin_token}"}
         client.post("/api/v1/scan-profiles/seed-defaults", headers=headers)
         r = client.get("/api/v1/scan-profiles", headers=headers)
         profile = next(p for p in r.json()["items"] if p["name"] == "Account Inventory")
-        collector = get_collector(Platform.rhel)
-        assert enumeration_is_authoritative(
-            profile["probe_selection"], collector.account_enumeration_probes
-        ) is True
+        for platform in COLLECTOR_REGISTRY:
+            collector = get_collector(platform)
+            assert enumeration_is_authoritative(
+                profile["probe_selection"], collector.account_enumeration_probes
+            ) is True
 
         missing_linux_probe = {
             "probes": [
@@ -292,7 +323,8 @@ class TestAccountInventoryProfile:
             ]
         }
         assert enumeration_is_authoritative(
-            missing_linux_probe, collector.account_enumeration_probes
+            missing_linux_probe,
+            get_collector(Platform.rhel).account_enumeration_probes,
         ) is False
 
 

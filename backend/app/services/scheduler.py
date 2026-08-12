@@ -11,9 +11,9 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import and_, or_, select
 
 from app.db import SessionLocal
-from app.models.asset import Asset, AssetGroup
 from app.models.job import ScheduledScan
 from app.services.scan_service import create_job
+from app.services.schedule_coverage import eligible_asset_ids_for_schedule
 
 SCHEDULE_TIMEZONE = timezone(timedelta(hours=8), "GMT+8")
 log = structlog.get_logger()
@@ -54,21 +54,7 @@ def process_due_schedules() -> None:
                 schedule.next_run_at = _next_run(schedule.cron, previous=schedule.next_run_at)
                 continue
 
-            asset_ids: set = set()
-            scope = schedule.scope or {}
-            for asset_id in scope.get("asset_ids", []):
-                try:
-                    asset_ids.add(uuid.UUID(str(asset_id)))
-                except ValueError:
-                    continue
-            if scope.get("all_enabled"):
-                for asset in db.query(Asset).filter(Asset.discovery_enabled.is_(True)).all():
-                    asset_ids.add(asset.id)
-            for group_id in scope.get("group_ids", []):
-                group = db.query(AssetGroup).filter(AssetGroup.id == group_id).first()
-                if group:
-                    for asset in group.assets:
-                        asset_ids.add(asset.id)
+            asset_ids = eligible_asset_ids_for_schedule(db, schedule)
 
             if asset_ids:
                 job = create_job(

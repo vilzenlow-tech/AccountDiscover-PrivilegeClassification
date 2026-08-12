@@ -45,6 +45,16 @@ class LinuxSSHCollector(BaseCollector):
         expected_fp = target.options.get("ssh_host_fingerprint")
 
         policy_raw_texts: dict[str, str] = {}
+        passwd_raw: list[str] = []
+        group_raw: list[str] = []
+        shadow_raw: list[str] = []
+        sudoers_main = ""
+        sudoers_d: dict[str, list[str]] = {}
+        lastlog_text = ""
+        timezone_offset = ""
+        wtmp_text = ""
+        authlog_text = ""
+        passwd_result = None
         with SSHRunner(
             hostname=target.ip_address or target.hostname,
             port=port,
@@ -54,33 +64,42 @@ class LinuxSSHCollector(BaseCollector):
             expected_fingerprint=expected_fp or None,
         ) as ssh:
             observed_fp = ssh.observed_fingerprint
-            passwd_raw = [l for l in ssh.run("getent passwd").splitlines() if l.strip()]
-            group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
+            if target.wants_probe("getent_passwd"):
+                passwd_result = ssh.run_result("getent passwd")
+                passwd_raw = [
+                    line
+                    for line in passwd_result.stdout.splitlines()
+                    if line.strip()
+                ]
+            if target.wants_probe("getent_group"):
+                group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
             # Fields: 1 user, 2 pw, 3 lastchg, 5 max, 8 expire. Colon-joined so
             # empty fields survive (space-joined awk output collapses them).
-            shadow_raw = ssh.run(
-                "awk -F: 'BEGIN{OFS=\":\"}{print $1,$2,$3,$5,$8}' /etc/shadow 2>/dev/null || true"
-            ).splitlines()
-            sudoers_main = ssh.run("cat /etc/sudoers 2>/dev/null || true")
-            sudoers_d_files = [
-                f.strip()
-                for f in ssh.run("ls /etc/sudoers.d/ 2>/dev/null || true").splitlines()
-                if f.strip()
-            ]
-            sudoers_d: dict[str, list[str]] = {}
-            for fname in sudoers_d_files:
-                content = ssh.run(f"cat /etc/sudoers.d/{fname} 2>/dev/null || true")
-                sudoers_d[f"/etc/sudoers.d/{fname}"] = [
-                    l for l in content.splitlines() if l.strip() and not l.startswith("#")
+            if target.wants_probe("shadow_status"):
+                shadow_raw = ssh.run(
+                    "awk -F: 'BEGIN{OFS=\":\"}{print $1,$2,$3,$5,$8}' /etc/shadow 2>/dev/null || true"
+                ).splitlines()
+            if target.wants_probe("sudoers"):
+                sudoers_main = ssh.run("cat /etc/sudoers 2>/dev/null || true")
+                sudoers_d_files = [
+                    f.strip()
+                    for f in ssh.run("ls /etc/sudoers.d/ 2>/dev/null || true").splitlines()
+                    if f.strip()
                 ]
-            lastlog_text = ssh.run("lastlog 2>/dev/null || true")
-            timezone_offset = ssh.run("date +%z 2>/dev/null || true").strip()
-            wtmp_text = ssh.run("last -F -w 2>/dev/null || true")
-            authlog_text = ssh.run(
-                "grep -hE 'Accepted .* for |session opened for user ' "
-                "/var/log/secure /var/log/auth.log /var/log/secure-* /var/log/auth.log-* "
-                "2>/dev/null | tail -n 1000 || true"
-            )
+                for fname in sudoers_d_files:
+                    content = ssh.run(f"cat /etc/sudoers.d/{fname} 2>/dev/null || true")
+                    sudoers_d[f"/etc/sudoers.d/{fname}"] = [
+                        l for l in content.splitlines() if l.strip() and not l.startswith("#")
+                    ]
+            if target.wants_probe("lastlog"):
+                lastlog_text = ssh.run("lastlog 2>/dev/null || true")
+                timezone_offset = ssh.run("date +%z 2>/dev/null || true").strip()
+                wtmp_text = ssh.run("last -F -w 2>/dev/null || true")
+                authlog_text = ssh.run(
+                    "grep -hE 'Accepted .* for |session opened for user ' "
+                    "/var/log/secure /var/log/auth.log /var/log/secure-* /var/log/auth.log-* "
+                    "2>/dev/null | tail -n 1000 || true"
+                )
             # Password policy collection — runs inside the session while open
             if target.options.get("collect_password_policy"):
                 policy_raw_texts["pwquality"] = ssh.run(
@@ -128,23 +147,37 @@ class LinuxSSHCollector(BaseCollector):
         authlog_map = parse_authlog_last(authlog_text, tz_offset=timezone_offset)
         login_map = merge_login_evidence(lastlog_map, wtmp_map, authlog_map)
 
-        probes_out = [
-            probe("getent_passwd", "getent passwd", passwd_raw),
-            probe("getent_group", "getent group", group_raw),
-            probe(
+        probes_out = []
+        if target.wants_probe("getent_passwd"):
+            probes_out.append(
+                probe(
+                    "getent_passwd",
+                    "getent passwd",
+                    passwd_raw,
+                    exit_code=passwd_result.exit_code,
+                    stderr=passwd_result.stderr or None,
+                )
+            )
+        if target.wants_probe("getent_group"):
+            probes_out.append(probe("getent_group", "getent group", group_raw))
+        if target.wants_probe("shadow_status"):
+            probes_out.append(probe(
                 "shadow_status",
                 "awk -F: 'BEGIN{OFS=\":\"}{print $1,$2,$3,$5,$8}' /etc/shadow",
                 {u: e.password_status for u, e in shadow_entries.items()},
-            ),
-            probe("sudoers", "cat /etc/sudoers + sudoers.d", sudoers_parsed),
-            probe(
+            ))
+        if target.wants_probe("sudoers"):
+            probes_out.append(probe("sudoers", "cat /etc/sudoers + sudoers.d", sudoers_parsed))
+        if target.wants_probe("lastlog"):
+            probes_out.extend([
+                probe(
                 "lastlog", "lastlog",
                 {u: (dt.isoformat() if dt else ("never" if never else "unknown"))
                  for u, (dt, never) in lastlog_map.items()},
-            ),
-            probe("wtmp_last", "last -F -w", {u: dt.isoformat() for u, dt in wtmp_map.items()}),
-            probe("authlog_last", "grep auth session evidence from system auth logs", {u: dt.isoformat() for u, dt in authlog_map.items()}),
-        ]
+                ),
+                probe("wtmp_last", "last -F -w", {u: dt.isoformat() for u, dt in wtmp_map.items()}),
+                probe("authlog_last", "grep auth session evidence from system auth logs", {u: dt.isoformat() for u, dt in authlog_map.items()}),
+            ])
 
         accounts: list[NormalizedAccount] = []
         for line in passwd_raw:
@@ -152,7 +185,10 @@ class LinuxSSHCollector(BaseCollector):
             if len(parts) < 7:
                 continue
             name, _, uid, gid, gecos, home, shell = parts[:7]
-            uid_i, gid_i = int(uid), int(gid)
+            try:
+                uid_i, gid_i = int(uid), int(gid)
+            except ValueError:
+                continue
             principal_type = self._classify_principal(name, shell, uid_i)
             from datetime import UTC as _UTC, datetime as _dt, timedelta as _td
 
@@ -275,6 +311,11 @@ class LinuxSSHCollector(BaseCollector):
             platform=self.platform,
             probes=probes_out,
             accounts=accounts,
+            account_enumeration_complete=(
+                passwd_result is not None
+                and passwd_result.exit_code == 0
+                and bool(accounts)
+            ),
             observed_ssh_fingerprint=observed_fp,
             password_policies=policies,
         )

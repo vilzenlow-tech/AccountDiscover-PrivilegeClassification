@@ -28,7 +28,8 @@ def session_factory(tmp_path):
     with session_factory() as db:
         admin_role = Role(name="admin", description="Admin")
         viewer_role = Role(name="viewer", description="Viewer")
-        db.add_all([admin_role, viewer_role])
+        analyst_role = Role(name="security_analyst", description="Security analyst")
+        db.add_all([admin_role, viewer_role, analyst_role])
         db.flush()
         db.add_all(
             [
@@ -44,9 +45,15 @@ def session_factory(tmp_path):
                     roles=[viewer_role],
                     must_change_password=False,
                 ),
+                User(
+                    email="readiness-analyst@test.local",
+                    password_hash=hash_password("TestPass123!"),
+                    roles=[analyst_role],
+                    must_change_password=False,
+                ),
                 ScanProfile(
                     name="Full Scan",
-                    platforms=["rhel"],
+                    platforms=[],
                     mode=ScanMode.safe,
                     target_scope={"all_enabled": True},
                 ),
@@ -92,6 +99,11 @@ def viewer_token(client):
     return _token(client, "readiness-viewer@test.local")
 
 
+@pytest.fixture
+def analyst_token(client):
+    return _token(client, "readiness-analyst@test.local")
+
+
 class TestDetectionReadiness:
     def test_coverage_requires_auth(self, client):
         response = client.get("/api/v1/schedules/coverage")
@@ -133,6 +145,93 @@ class TestDetectionReadiness:
         assert body["next_run_at"] is not None
 
         second = client.post("/api/v1/schedules/enable-default", headers=headers)
+        assert second.status_code == 409
+
+    def test_security_analyst_can_enable_default_schedule(self, client, analyst_token):
+        response = client.post(
+            "/api/v1/schedules/enable-default",
+            headers={"Authorization": f"Bearer {analyst_token}"},
+        )
+
+        assert response.status_code == 201
+        assert response.json()["enabled"] is True
+
+    def test_enable_default_never_falls_back_to_restricted_profile(
+        self,
+        client,
+        admin_token,
+        session_factory,
+    ):
+        with session_factory() as db:
+            db.query(ScanProfile).delete()
+            db.add(
+                ScanProfile(
+                    name="Restricted",
+                    platforms=["rhel"],
+                    mode=ScanMode.safe,
+                    target_scope={"all_enabled": True},
+                )
+            )
+            db.commit()
+
+        response = client.post(
+            "/api/v1/schedules/enable-default",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        assert response.status_code == 400
+        assert "Full Scan" in response.json()["detail"]
+
+    def test_enable_default_repairs_misconfigured_canonical_schedule(
+        self,
+        client,
+        admin_token,
+        session_factory,
+    ):
+        with session_factory() as db:
+            full_scan = db.query(ScanProfile).filter_by(name="Full Scan").one()
+            restricted = ScanProfile(
+                name="Restricted repair",
+                platforms=["rhel"],
+                mode=ScanMode.safe,
+                target_scope={"all_enabled": True},
+            )
+            db.add(restricted)
+            db.flush()
+            schedule = ScheduledScan(
+                name="Daily discovery (all enabled assets)",
+                description="broken",
+                cron="0 9 * * 1",
+                profile_id=restricted.id,
+                scope={"asset_ids": []},
+                enabled=False,
+                requires_approval=True,
+                next_run_at=None,
+            )
+            db.add(schedule)
+            db.commit()
+            schedule_id = str(schedule.id)
+            full_scan_id = str(full_scan.id)
+
+        response = client.post(
+            "/api/v1/schedules/enable-default",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["id"] == schedule_id
+        assert body["profile_id"] == full_scan_id
+        assert body["cron"] == "0 2 * * *"
+        assert body["scope"] == {"all_enabled": True}
+        assert body["requires_approval"] is False
+        assert body["enabled"] is True
+        assert body["next_run_at"] is not None
+
+        second = client.post(
+            "/api/v1/schedules/enable-default",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
         assert second.status_code == 409
 
     def test_enable_default_unique_conflict_race_is_rolled_back(
@@ -185,4 +284,5 @@ class TestDetectionReadiness:
 
         response = client.get("/api/v1/schedules/coverage", headers=headers)
         assert response.status_code == 200
-        assert response.json()["enabled_schedule_count"] >= 1
+        assert response.json()["enabled_schedule_count"] == 0
+        assert response.json()["detection_mode"] == "no_assets"

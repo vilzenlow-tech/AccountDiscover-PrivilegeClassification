@@ -188,6 +188,44 @@ def test_same_key_native_id_replacement_freezes_old_and_new_identity(db_session)
     assert current.lifecycle_state == "present"
 
 
+@pytest.mark.parametrize(
+    "authority_overrides",
+    [
+        {"probe_selection_active": True, "enumeration_authoritative": False},
+        {"account_enumeration_complete": False},
+    ],
+    ids=["narrowed-non-authoritative", "incomplete"],
+)
+def test_native_id_replacement_does_not_emit_destructive_half_without_authority(
+    db_session,
+    authority_overrides,
+):
+    asset = Asset(hostname="replacement-guarded", platform=Platform.windows)
+    db_session.add(asset)
+    db_session.flush()
+    current = _account(asset, native_id="SID-B")
+    db_session.add(current)
+    db_session.flush()
+
+    counts = _record(
+        db_session,
+        asset,
+        [current],
+        PriorState(
+            known={("alice", AuthSource.local): "SID-A"},
+            previously_gone=set(),
+        ),
+        **authority_overrides,
+    )
+
+    events = db_session.query(AccountLifecycleEvent).all()
+    assert counts == {"created": 1}
+    assert [(event.event_type, event.native_id) for event in events] == [
+        (LifecycleEventType.created, "SID-B")
+    ]
+    assert current.lifecycle_state == "present"
+
+
 def test_managed_tag_assignment_can_auto_suppress_created_account(db_session):
     asset = Asset(hostname="tagged", platform=Platform.windows, tags={})
     tag = Tag(tag_name="Production", tag_code="prod", category=TagCategory.environment)

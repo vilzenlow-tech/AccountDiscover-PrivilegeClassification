@@ -211,7 +211,7 @@ class MongoCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MongoCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
         if not credential:
@@ -226,19 +226,22 @@ class MongoCollector(BaseCollector):
         raw_ldap_enabled: bool = False
         raw_policy_error: str | None = None
         lab_login_events: dict[str, datetime] = {}
+        users: list[dict] = []
         try:
-            users_info = client.admin.command({"usersInfo": {"forAllDBs": True}, "showCredentials": False, "showPrivileges": False})
-            users = users_info.get("users", [])
+            if target.wants_probe("list_users"):
+                users_info = client.admin.command({"usersInfo": {"forAllDBs": True}, "showCredentials": False, "showPrivileges": False})
+                users = users_info.get("users", [])
 
-            try:
-                for event in client["adpct_lab_app"]["adpct_lab_account_login_events"].find(
-                    {}, {"_id": 0, "account_name": 1, "last_login_at": 1}
-                ):
-                    login_at = MongoCollector._coerce_lab_login_event(event.get("last_login_at"))
-                    if login_at:
-                        lab_login_events[str(event.get("account_name"))] = login_at
-            except Exception:
-                lab_login_events = {}
+            if target.selected_probe_keys is None:
+                try:
+                    for event in client["adpct_lab_app"]["adpct_lab_account_login_events"].find(
+                        {}, {"_id": 0, "account_name": 1, "last_login_at": 1}
+                    ):
+                        login_at = MongoCollector._coerce_lab_login_event(event.get("last_login_at"))
+                        if login_at:
+                            lab_login_events[str(event.get("account_name"))] = login_at
+                except Exception:
+                    lab_login_events = {}
 
             if target.options.get("collect_password_policy"):
                 # Auth mechanisms (available on all editions)
@@ -257,7 +260,11 @@ class MongoCollector(BaseCollector):
         finally:
             client.close()
 
-        probes_out = [probe("usersInfo", "db.adminCommand({usersInfo:{forAllDBs:true}})", [str(u.get("user")) for u in users])]
+        probes_out = (
+            [probe("list_users", "db.adminCommand({usersInfo:{forAllDBs:true}})", [str(u.get("user")) for u in users])]
+            if target.wants_probe("list_users")
+            else []
+        )
         accounts = []
         admin_critical_names = {"root", "userAdminAnyDatabase", "dbAdminAnyDatabase", "clusterAdmin", "readWriteAnyDatabase"}
         for u in users:
@@ -295,7 +302,7 @@ class MongoCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MongoCollector._collect_policy_live(raw_auth_mechs, raw_ldap_enabled, raw_policy_error, target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=target.wants_probe("list_users"), password_policies=policies)
 
     @staticmethod
     def _collect_policy_live(

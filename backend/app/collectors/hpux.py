@@ -39,6 +39,7 @@ class HPUXCollector(BaseCollector):
     _source_type = "hpux_local"
 
     probes = ("passwd", "group", "logins", "sudoers", "privrun")
+    account_enumeration_probes = ("passwd",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname
@@ -143,7 +144,7 @@ class HPUXCollector(BaseCollector):
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         if not credential:
@@ -155,6 +156,12 @@ class HPUXCollector(BaseCollector):
         auth_method = credential.auth_method or "password"
         expected_fp = target.options.get("ssh_host_fingerprint")
 
+        passwd_raw: list[str] = []
+        group_raw: list[str] = []
+        logins_text = ""
+        sudoers_main = ""
+        sudoers_d: dict[str, list[str]] = {}
+        passwd_result = None
         with SSHRunner(
             hostname=target.ip_address or target.hostname,
             port=port,
@@ -165,16 +172,24 @@ class HPUXCollector(BaseCollector):
         ) as ssh:
             observed_fp = ssh.observed_fingerprint
             # HP-UX does not have `getent`; read /etc/passwd and /etc/group directly.
-            passwd_raw = [l for l in ssh.run("cat /etc/passwd 2>/dev/null || true").splitlines() if l.strip() and not l.startswith("#")]
-            group_raw = [l for l in ssh.run("cat /etc/group 2>/dev/null || true").splitlines() if l.strip() and not l.startswith("#")]
+            if target.wants_probe("passwd"):
+                passwd_result = ssh.run_result("cat /etc/passwd")
+                passwd_raw = [
+                    line
+                    for line in passwd_result.stdout.splitlines()
+                    if line.strip() and not line.startswith("#")
+                ]
+            if target.wants_probe("group"):
+                group_raw = [l for l in ssh.run("cat /etc/group 2>/dev/null || true").splitlines() if l.strip() and not l.startswith("#")]
             # logins -ax gives UID, lock status, last login all in one shot
-            logins_text = ssh.run("logins -ax 2>/dev/null || true")
-            sudoers_main = ssh.run("cat /etc/sudoers 2>/dev/null || true")
-            sudoers_d_files = [f.strip() for f in ssh.run("ls /etc/sudoers.d/ 2>/dev/null || true").splitlines() if f.strip()]
-            sudoers_d: dict[str, list[str]] = {}
-            for fname in sudoers_d_files:
-                content = ssh.run(f"cat /etc/sudoers.d/{fname} 2>/dev/null || true")
-                sudoers_d[f"/etc/sudoers.d/{fname}"] = [l for l in content.splitlines() if l.strip() and not l.startswith("#")]
+            if target.wants_probe("logins"):
+                logins_text = ssh.run("logins -ax 2>/dev/null || true")
+            if target.wants_probe("sudoers"):
+                sudoers_main = ssh.run("cat /etc/sudoers 2>/dev/null || true")
+                sudoers_d_files = [f.strip() for f in ssh.run("ls /etc/sudoers.d/ 2>/dev/null || true").splitlines() if f.strip()]
+                for fname in sudoers_d_files:
+                    content = ssh.run(f"cat /etc/sudoers.d/{fname} 2>/dev/null || true")
+                    sudoers_d[f"/etc/sudoers.d/{fname}"] = [l for l in content.splitlines() if l.strip() and not l.startswith("#")]
 
         # Parse logins -ax output (tab-separated: user uid gid locked last_login ...)
         logins_map: dict[str, dict] = {}
@@ -189,12 +204,23 @@ class HPUXCollector(BaseCollector):
         sudoers_parsed = {"/etc/sudoers": [l for l in sudoers_main.splitlines() if l.strip() and not l.startswith("#")]}
         sudoers_parsed.update(sudoers_d)
 
-        probes_out = [
-            probe("passwd", "cat /etc/passwd", passwd_raw),
-            probe("group", "cat /etc/group", group_raw),
-            probe("logins", "logins -ax", logins_map),
-            probe("sudoers", "cat /etc/sudoers + sudoers.d", sudoers_parsed),
-        ]
+        probes_out = []
+        if target.wants_probe("passwd"):
+            probes_out.append(
+                probe(
+                    "passwd",
+                    "cat /etc/passwd",
+                    passwd_raw,
+                    exit_code=passwd_result.exit_code,
+                    stderr=passwd_result.stderr or None,
+                )
+            )
+        if target.wants_probe("group"):
+            probes_out.append(probe("group", "cat /etc/group", group_raw))
+        if target.wants_probe("logins"):
+            probes_out.append(probe("logins", "logins -ax", logins_map))
+        if target.wants_probe("sudoers"):
+            probes_out.append(probe("sudoers", "cat /etc/sudoers + sudoers.d", sudoers_parsed))
 
         accounts: list[NormalizedAccount] = []
         for line in passwd_raw:
@@ -253,6 +279,11 @@ class HPUXCollector(BaseCollector):
 
         return CollectionResult(
             platform=self.platform, probes=probes_out, accounts=accounts,
+            account_enumeration_complete=(
+                passwd_result is not None
+                and passwd_result.exit_code == 0
+                and bool(accounts)
+            ),
             observed_ssh_fingerprint=observed_fp,
         )
 

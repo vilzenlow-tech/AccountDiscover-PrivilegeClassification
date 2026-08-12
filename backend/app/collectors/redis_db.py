@@ -47,6 +47,7 @@ class RedisCollector(BaseCollector):
     platform = Platform.redis
 
     probes = ("acl_list", "acl_whoami", "info_server", "config_requirepass")
+    account_enumeration_probes = ("acl_list",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         acl_list = [
@@ -73,7 +74,7 @@ class RedisCollector(BaseCollector):
         ]
 
         accounts = _parse_acl_list(acl_list, source=target.hostname)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         try:
@@ -94,37 +95,45 @@ class RedisCollector(BaseCollector):
             username=username, password=password,
             socket_timeout=20, decode_responses=True,
         )
+        server_info: dict = {}
+        acl_list_raw: list[str] = []
+        acl_whoami = None
+        config_pass: dict = {}
         try:
-            server_info = r.info("server")
-            redis_version = server_info.get("redis_version", "0.0.0")
-            major = int(redis_version.split(".")[0])
+            major = None
+            if target.wants_probe("info_server"):
+                server_info = r.info("server")
+                redis_version = server_info.get("redis_version", "0.0.0")
+                major = int(redis_version.split(".")[0])
 
-            if major >= 6:
-                # ACL system available
-                acl_list_raw = r.acl_list()
-                acl_whoami = r.acl_whoami()
-            else:
-                # Legacy single-password mode; synthesise a 'default' user entry
-                acl_list_raw = ["user default on nopass ~* +@all"]
-                acl_whoami = "default"
-
-            try:
-                config_pass = r.config_get("requirepass")
-            except Exception:
-                config_pass = {}
+            if target.wants_probe("acl_list"):
+                if major is not None and major < 6:
+                    acl_list_raw = ["user default on nopass ~* +@all"]
+                else:
+                    acl_list_raw = r.acl_list()
+            if target.wants_probe("acl_whoami"):
+                acl_whoami = "default" if major is not None and major < 6 else r.acl_whoami()
+            if target.wants_probe("config_requirepass"):
+                try:
+                    config_pass = r.config_get("requirepass")
+                except Exception:
+                    config_pass = {}
 
         finally:
             r.close()
 
-        probes_out = [
-            probe("acl_list",          "ACL LIST",              acl_list_raw),
-            probe("acl_whoami",        "ACL WHOAMI",            acl_whoami),
-            probe("info_server",       "INFO server",           server_info),
-            probe("config_requirepass","CONFIG GET requirepass", config_pass),
-        ]
+        probes_out = []
+        if target.wants_probe("acl_list"):
+            probes_out.append(probe("acl_list", "ACL LIST", acl_list_raw))
+        if target.wants_probe("acl_whoami"):
+            probes_out.append(probe("acl_whoami", "ACL WHOAMI", acl_whoami))
+        if target.wants_probe("info_server"):
+            probes_out.append(probe("info_server", "INFO server", server_info))
+        if target.wants_probe("config_requirepass"):
+            probes_out.append(probe("config_requirepass", "CONFIG GET requirepass", config_pass))
 
         accounts = _parse_acl_list(acl_list_raw, source=target.hostname)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=target.wants_probe("acl_list"))
 
 
 def _parse_acl_list(acl_list: list[str], source: str) -> list[NormalizedAccount]:
