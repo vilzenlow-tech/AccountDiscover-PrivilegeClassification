@@ -43,6 +43,7 @@ def _classify_mysql_principal(username: str) -> PrincipalType:
 class MySQLCollector(BaseCollector):
     platform = Platform.mysql
     probes = ("mysql_users", "mysql_grants", "mysql_roles", "mysql_locked")
+    account_enumeration_probes = ("mysql_users",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:

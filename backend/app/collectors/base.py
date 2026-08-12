@@ -209,6 +209,11 @@ class BaseCollector(abc.ABC):
     """Interface every platform collector must implement."""
 
     platform: Platform
+    # Probe keys that must run for this collector's account list to be complete.
+    # Empty by default: an undeclared collector is never treated as authoritative,
+    # so a narrowed profile can never silently produce false "account deleted"
+    # events for a platform nobody has classified yet.
+    account_enumeration_probes: tuple[str, ...] = ()
 
     def collect(self, target: Target, credential: Credential | None) -> CollectionResult:
         settings = get_settings()

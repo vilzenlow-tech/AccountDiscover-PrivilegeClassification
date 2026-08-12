@@ -40,6 +40,7 @@ class RHELCollector(BaseCollector):
         "lastlog",
         "id_root",
     )
+    account_enumeration_probes = ("getent_passwd",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname

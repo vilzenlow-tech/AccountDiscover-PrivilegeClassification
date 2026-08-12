@@ -46,6 +46,7 @@ HIGH_RISK_DB_ROLES = {
 class MSSQLCollector(BaseCollector):
     platform = Platform.mssql
     probes = ("server_logins", "server_roles", "server_role_members", "databases", "db_users_roles")
+    account_enumeration_probes = ("server_logins",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         server_logins = [

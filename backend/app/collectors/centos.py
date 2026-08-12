@@ -40,6 +40,7 @@ class CentOSCollector(LinuxSSHCollector):
         "sudoers",
         "lastlog",
     )
+    account_enumeration_probes = ("getent_passwd",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname

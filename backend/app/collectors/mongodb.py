@@ -55,6 +55,7 @@ def _classify_mongo_principal(username: str) -> PrincipalType:
 class MongoCollector(BaseCollector):
     platform = Platform.mongodb
     probes = ("list_users", "get_roles", "list_databases")
+    account_enumeration_probes = ("list_users",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:

@@ -658,6 +658,7 @@ class WindowsCollector(BaseCollector):
         "user_rights_assignment",
         "logon_type_history",
     )
+    account_enumeration_probes = ("get_localusers",)
 
     # ── Mock collection ───────────────────────────────────────────────────────
 

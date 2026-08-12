@@ -49,6 +49,7 @@ class PostgreSQLCollector(BaseCollector):
     platform = Platform.postgresql
 
     probes = ("pg_roles", "pg_auth_members", "pg_shadow")
+    account_enumeration_probes = ("pg_roles",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname

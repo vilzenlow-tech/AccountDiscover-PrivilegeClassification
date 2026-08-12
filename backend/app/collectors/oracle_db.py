@@ -58,6 +58,7 @@ class OracleDBCollector(BaseCollector):
     platform = Platform.oracle_db
 
     probes = ("dba_users", "dba_sys_privs", "dba_role_privs", "dba_profiles")
+    account_enumeration_probes = ("dba_users",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname
