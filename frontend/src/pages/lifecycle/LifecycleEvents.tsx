@@ -1,5 +1,7 @@
 import { useMemo, useReducer, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 
+import { lifecycleDeepLink, lifecyclePageStateFromSearch } from './lifecycleDeepLink'
 import {
   useGetLifecycleEventsQuery,
   useGetLifecycleMetricsQuery,
@@ -78,7 +80,14 @@ const VERDICTS: Array<{ value: HumanEventDisposition; label: string }> = [
 
 export default function LifecycleEvents() {
   const can = useCan()
-  const [pageState, dispatch] = useReducer(lifecyclePageReducer, INITIAL_LIFECYCLE_PAGE_STATE)
+  // Filters arrive from dashboard drill-downs as query params, so a shared or
+  // bookmarked link reproduces exactly the list the sender was looking at.
+  const location = useLocation()
+  const [pageState, dispatch] = useReducer(
+    lifecyclePageReducer,
+    location.search,
+    lifecyclePageStateFromSearch,
+  )
   const params = useMemo(() => lifecycleEventParams(pageState), [pageState])
   const metrics = useGetLifecycleMetricsQuery({ window_days: 30 })
   const events = useGetLifecycleEventsQuery(params)
@@ -236,24 +245,32 @@ export default function LifecycleEvents() {
           value={m.totals.pending_privileged}
           detail={coverageDetail}
           tone={m.totals.pending_privileged > 0 ? 'red' : 'green'}
+          to={lifecycleDeepLink({ disposition: 'pending', privilegedOnly: true })}
+          drillLabel="Review unreviewed privileged accounts"
         />
         <MetricTile
           label="New privileged (30d)"
           value={m.totals.created_privileged}
           detail={coverageDetail}
           tone="amber"
+          to={lifecycleDeepLink({ eventType: 'created', disposition: '', privilegedOnly: true })}
+          drillLabel="View new privileged accounts"
         />
         <MetricTile
           label="New normal (30d)"
           value={m.totals.created_normal}
           detail={coverageDetail}
           tone="blue"
+          to={lifecycleDeepLink({ eventType: 'created', disposition: '' })}
+          drillLabel="View new accounts"
         />
         <MetricTile
           label="Disappeared / renamed"
           value={m.totals.disappeared + m.totals.renamed}
           detail={`${m.totals.disappeared} gone, ${m.totals.renamed} renamed. ${coverageDetail}`}
           tone="slate"
+          to={lifecycleDeepLink({ eventType: 'disappeared', disposition: '' })}
+          drillLabel="View disappeared accounts"
         />
       </div>
 

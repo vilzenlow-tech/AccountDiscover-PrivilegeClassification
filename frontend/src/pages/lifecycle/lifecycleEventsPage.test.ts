@@ -1,5 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
@@ -121,7 +122,9 @@ function event(overrides: Partial<LifecycleEvent>): LifecycleEvent {
 }
 
 function renderPage(): string {
-  return renderToStaticMarkup(createElement(LifecycleEvents))
+  return renderToStaticMarkup(
+    createElement(MemoryRouter, null, createElement(LifecycleEvents)),
+  )
 }
 
 function buttonTag(markup: string, label: string): string {

@@ -11,6 +11,7 @@ import {
   Badge, DataPanel, DataTable, ErrorState, LoadingPanel, MetricTile, PageFrame, StatusBadge,
   UnavailableState, apiErrorMessage, type Column,
 } from '../components/ui'
+import { lifecycleDeepLink } from './lifecycle/lifecycleDeepLink'
 import { scanProgress } from './scans/ScansList'
 
 function fmt(ts: string | null) { return ts ? new Date(ts).toLocaleString() : '—' }
@@ -134,6 +135,8 @@ export default function Dashboard() {
           value={lifecycleReady ? lifecycle.data!.totals.pending_privileged : '—'}
           detail={freshnessDetail}
           tone={pendingTone}
+          to={lifecycleDeepLink({ disposition: 'pending', privilegedOnly: true })}
+          drillLabel="Review unreviewed privileged accounts"
         />
         <MetricTile
           label="New accounts (30d)"
@@ -142,6 +145,8 @@ export default function Dashboard() {
             ? `${lifecycle.data!.totals.created_privileged} privileged · ${lifecycle.data!.totals.created_normal} normal · ${freshnessDetail.toLocaleLowerCase()}`
             : lifecycleUnavailableDetail}
           tone={lifecycleReady ? 'blue' : lifecycleUnavailableTone}
+          to={lifecycleDeepLink({ eventType: 'created', disposition: '' })}
+          drillLabel="View newly discovered accounts"
         />
       </div>
 

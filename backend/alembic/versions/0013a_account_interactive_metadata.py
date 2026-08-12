@@ -5,9 +5,6 @@ Revises: 0013
 Create Date: 2026-08-11
 """
 
-import sqlalchemy as sa
-from sqlalchemy.dialects import postgresql
-
 from alembic import op
 
 revision = "0013a"
@@ -23,6 +20,26 @@ INTERACTIVE_STATUS_VALUES = (
     "unknown_review_required",
 )
 
+# These columns reached deployed databases via the ORM before any migration
+# described them, so this revision closes an ORM/migration parity gap rather
+# than introducing new schema. On an existing deployment the columns are
+# already present; on a fresh database they are not. Every statement here is
+# therefore conditional, matching the ADD VALUE IF NOT EXISTS treatment the
+# enum values already receive.
+INTERACTIVE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("interactive_confidence", "SMALLINT"),
+    ("interactive_detection_method", "VARCHAR(128)"),
+    ("interactive_evidence_summary", "JSONB"),
+    ("interactive_last_observed_logon_type", "VARCHAR(32)"),
+    ("allows_local_logon", "BOOLEAN"),
+    ("allows_remote_interactive_logon", "BOOLEAN"),
+    ("allows_service_logon", "BOOLEAN"),
+    ("allows_batch_logon", "BOOLEAN"),
+    ("allows_network_logon", "BOOLEAN"),
+    ("review_required_reason", "VARCHAR(512)"),
+    ("principal_source", "VARCHAR(32)"),
+)
+
 
 def upgrade() -> None:
     # PG 12+ permits ADD VALUE inside a transaction as long as the new values
@@ -33,66 +50,14 @@ def upgrade() -> None:
             f"ALTER TYPE interactive_status_enum ADD VALUE IF NOT EXISTS '{value}'"
         )
 
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("interactive_confidence", sa.SmallInteger(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("interactive_detection_method", sa.String(128), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("interactive_evidence_summary", postgresql.JSONB(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("interactive_last_observed_logon_type", sa.String(32), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("allows_local_logon", sa.Boolean(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("allows_remote_interactive_logon", sa.Boolean(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("allows_service_logon", sa.Boolean(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("allows_batch_logon", sa.Boolean(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("allows_network_logon", sa.Boolean(), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("review_required_reason", sa.String(512), nullable=True),
-    )
-    op.add_column(
-        "accounts_normalized",
-        sa.Column("principal_source", sa.String(32), nullable=True),
-    )
+    for name, ddl_type in INTERACTIVE_COLUMNS:
+        op.execute(
+            f"ALTER TABLE accounts_normalized ADD COLUMN IF NOT EXISTS {name} {ddl_type}"
+        )
 
 
 def downgrade() -> None:
-    for column in (
-        "principal_source",
-        "review_required_reason",
-        "allows_network_logon",
-        "allows_batch_logon",
-        "allows_service_logon",
-        "allows_remote_interactive_logon",
-        "allows_local_logon",
-        "interactive_last_observed_logon_type",
-        "interactive_evidence_summary",
-        "interactive_detection_method",
-        "interactive_confidence",
-    ):
-        op.drop_column("accounts_normalized", column)
+    for name, _ in reversed(INTERACTIVE_COLUMNS):
+        op.execute(f"ALTER TABLE accounts_normalized DROP COLUMN IF EXISTS {name}")
     # The five added values stay on interactive_status_enum: PostgreSQL cannot
     # safely remove enum values. A later re-upgrade is idempotent via IF NOT EXISTS.

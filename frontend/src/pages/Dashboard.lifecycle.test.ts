@@ -83,7 +83,7 @@ function renderDashboard(): HTMLElement {
 function tile(root: HTMLElement, label: string): HTMLElement {
   const labelNode = [...root.querySelectorAll('div')]
     .find((node) => node.textContent?.trim() === label)
-  const result = labelNode?.closest<HTMLElement>('div.rounded-lg')
+  const result = labelNode?.closest<HTMLElement>('.rounded-lg')
   if (!result) throw new Error(`Metric tile not found: ${label}`)
   return result
 }

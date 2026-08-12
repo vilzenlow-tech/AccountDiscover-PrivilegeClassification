@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type React from 'react'
-import { NavLink, useLocation } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 
 export type NavGroup = { label: string; items: Array<{ to: string; label: string }> }
 export type DataRow = Record<string, string | number | boolean | null | undefined>
@@ -136,10 +136,10 @@ export function DataPanel({ title, detail, children }: { title: string; detail?:
   )
 }
 
-export function MetricTile({ label, value, detail, tone = 'slate' }: { label: string; value: string | number; detail: string; tone?: Tone }) {
+export function MetricTile({ label, value, detail, tone = 'slate', to, drillLabel }: { label: string; value: string | number; detail: string; tone?: Tone; to?: string; drillLabel?: string }) {
   const valueTone = { slate: 'text-slate-950', blue: 'text-blue-700', green: 'text-emerald-700', amber: 'text-amber-700', red: 'text-red-700', purple: 'text-violet-700' }[tone]
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+  const body = (
+    <>
       <div className="flex items-start justify-between gap-4">
         <div>
           <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</div>
@@ -148,7 +148,25 @@ export function MetricTile({ label, value, detail, tone = 'slate' }: { label: st
         <span className={`h-2.5 w-2.5 rounded-full ring-4 ${toneClasses[tone]}`} />
       </div>
       <div className="mt-3 text-xs leading-5 text-slate-500">{detail}</div>
-    </div>
+    </>
+  )
+
+  // A metric the reader cannot act on is decoration. When a tile has a filtered
+  // view behind it, the whole tile becomes the affordance to reach it.
+  if (!to) {
+    return <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">{body}</div>
+  }
+  return (
+    <Link
+      to={to}
+      aria-label={`${label}: ${value}. ${drillLabel ?? 'View matching records'}`}
+      className="group block rounded-lg border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+    >
+      {body}
+      <div className="mt-2 text-xs font-semibold text-blue-700 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
+        {drillLabel ?? 'View matching records'} →
+      </div>
+    </Link>
   )
 }
 
