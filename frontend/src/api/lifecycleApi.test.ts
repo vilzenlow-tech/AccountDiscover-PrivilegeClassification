@@ -176,6 +176,33 @@ function jsonResponse(body: unknown): Response {
 function responseFor(request: Request): Response {
   const { pathname } = new URL(request.url)
   if (request.method === 'DELETE') return new Response(null, { status: 204 })
+  if (pathname.endsWith('/schedules/coverage')) {
+    return jsonResponse({
+      assets_total: 1,
+      assets_scheduled: 1,
+      assets_unscheduled: 0,
+      enabled_schedule_count: 1,
+      unscheduled_asset_ids: [],
+      detection_mode: 'automatic',
+    })
+  }
+  if (pathname.endsWith('/schedules/enable-default')) {
+    return jsonResponse({ id: 'schedule-1', name: 'Daily discovery' })
+  }
+  if (pathname.endsWith('/schedules/schedule-1')) {
+    return jsonResponse({ id: 'schedule-1', name: 'Daily discovery' })
+  }
+  if (pathname.endsWith('/schedules') && request.method === 'POST') {
+    return jsonResponse({ id: 'schedule-1', name: 'Daily discovery' })
+  }
+  if (pathname.endsWith('/schedules')) {
+    return jsonResponse({
+      items: [{ id: 'schedule-1', name: 'Daily discovery' }],
+      total: 1,
+      limit: 200,
+      offset: 0,
+    })
+  }
   if (pathname.endsWith('/dashboard/metrics')) return jsonResponse(DASHBOARD)
   if (pathname.endsWith('/lifecycle/metrics')) return jsonResponse(METRICS)
   if (pathname.endsWith('/lifecycle/events/disposition-bulk')) {
@@ -347,6 +374,41 @@ describe('lifecycle API boundary', () => {
     })
     expect(matchingRequests('GET', '/lifecycle/events')).toHaveLength(0)
   })
+
+  it.each(['create', 'update', 'delete', 'enable-default'] as const)(
+    'refetches schedule list and readiness coverage after %s',
+    async (operation) => {
+      await store.dispatch(apiModule.api.endpoints.getSchedules.initiate()).unwrap()
+      await store.dispatch(apiModule.api.endpoints.getScheduleCoverage.initiate()).unwrap()
+      requests = []
+
+      const body = {
+        name: 'Daily discovery',
+        description: null,
+        cron: '0 2 * * *',
+        profile_id: 'profile-1',
+        scope: { all_enabled: true },
+        enabled: true,
+        requires_approval: false,
+      }
+      if (operation === 'create') {
+        await store.dispatch(apiModule.api.endpoints.createSchedule.initiate(body)).unwrap()
+      } else if (operation === 'update') {
+        await store.dispatch(apiModule.api.endpoints.updateSchedule.initiate({
+          id: 'schedule-1', body,
+        })).unwrap()
+      } else if (operation === 'delete') {
+        await store.dispatch(apiModule.api.endpoints.deleteSchedule.initiate('schedule-1')).unwrap()
+      } else {
+        await store.dispatch(apiModule.api.endpoints.enableDefaultSchedule.initiate()).unwrap()
+      }
+
+      await vi.waitFor(() => {
+        expect(matchingRequests('GET', '/schedules')).toHaveLength(1)
+        expect(matchingRequests('GET', '/schedules/coverage')).toHaveLength(1)
+      })
+    },
+  )
 })
 
 describe('lifecycle API exports', () => {

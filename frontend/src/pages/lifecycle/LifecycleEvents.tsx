@@ -5,6 +5,7 @@ import { lifecycleDeepLink, lifecyclePageStateFromSearch } from './lifecycleDeep
 import {
   useGetLifecycleEventsQuery,
   useGetLifecycleMetricsQuery,
+  useGetScheduleCoverageQuery,
   useSetDispositionMutation,
 } from '../../api/apiSlice'
 import type {
@@ -27,7 +28,7 @@ import {
   type Column,
 } from '../../components/ui'
 import CoverageNotice from './CoverageNotice'
-import DetectionReadiness from './DetectionReadiness'
+import { DetectionReadiness } from './DetectionReadiness'
 import LifecycleChart from './LifecycleChart'
 import {
   INITIAL_LIFECYCLE_PAGE_STATE,
@@ -92,6 +93,7 @@ export default function LifecycleEvents() {
   const params = useMemo(() => lifecycleEventParams(pageState), [pageState])
   const metrics = useGetLifecycleMetricsQuery({ window_days: 30 })
   const events = useGetLifecycleEventsQuery(params)
+  const readiness = useGetScheduleCoverageQuery()
   const [setEventDisposition, dispositionState] = useSetDispositionMutation()
   const mutationEventId = dispositionState.isLoading
     ? dispositionState.originalArgs?.id ?? null
@@ -112,6 +114,7 @@ export default function LifecycleEvents() {
   const pageHandlers = createLifecyclePageHandlers(dispatch, {
     metrics: metrics.refetch,
     events: events.refetch,
+    readiness: readiness.refetch,
   })
 
   if (metrics.error) {
@@ -238,7 +241,7 @@ export default function LifecycleEvents() {
       title="Account lifecycle"
       subtitle="Accounts first seen, disappeared, or renamed on OS and database targets. Detection is scan-delta, so timestamps are when ADPCT first observed the account, not when it was created."
     >
-      <DetectionReadiness />
+      <DetectionReadiness coverageQuery={readiness} />
       <CoverageNotice coverage={m.coverage} />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

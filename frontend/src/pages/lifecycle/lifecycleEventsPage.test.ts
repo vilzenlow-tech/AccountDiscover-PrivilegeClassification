@@ -1,4 +1,6 @@
-import { createElement } from 'react'
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   events: {} as Record<string, unknown>,
   metrics: {} as Record<string, unknown>,
   mutationState: {} as Record<string, unknown>,
+  scheduleCoverage: {} as Record<string, unknown>,
   setDisposition: vi.fn(),
   lastEventParams: undefined as unknown,
 }))
@@ -23,7 +26,7 @@ vi.mock('../../api/apiSlice', () => ({
     return mocks.events
   },
   useGetLifecycleMetricsQuery: () => mocks.metrics,
-  useGetScheduleCoverageQuery: () => ({ isLoading: true }),
+  useGetScheduleCoverageQuery: () => mocks.scheduleCoverage,
   useEnableDefaultScheduleMutation: () => [vi.fn(), {}],
   useSetDispositionMutation: () => [mocks.setDisposition, mocks.mutationState],
 }))
@@ -48,6 +51,9 @@ import {
   lifecyclePageReducer,
   type LifecyclePageState,
 } from './lifecycleEventsModel'
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
+  .IS_REACT_ACT_ENVIRONMENT = true
 
 const coverage = {
   as_of: '2026-08-08T12:00:00Z',
@@ -135,6 +141,7 @@ function buttonTag(markup: string, label: string): string {
 
 function ready(events = [event({})], total = events.length, offset = 0) {
   mocks.metrics = { data: metrics, isLoading: false, refetch: vi.fn() }
+  mocks.scheduleCoverage = { isLoading: true, refetch: vi.fn() }
   const page = { items: events, total, limit: 100, offset }
   mocks.events = {
     data: page,
@@ -202,18 +209,21 @@ describe('lifecycle page model', () => {
     expect(state.offset).toBe(100)
   })
 
-  it('refreshes both lifecycle queries through the page callback', () => {
+  it('refreshes lifecycle and detection-readiness queries through the page callback', () => {
     const metricsRefetch = vi.fn()
     const eventsRefetch = vi.fn()
+    const readinessRefetch = vi.fn()
     const handlers = createLifecyclePageHandlers(vi.fn(), {
       metrics: metricsRefetch,
       events: eventsRefetch,
+      readiness: readinessRefetch,
     })
 
     handlers.refresh()
 
     expect(metricsRefetch).toHaveBeenCalledOnce()
     expect(eventsRefetch).toHaveBeenCalledOnce()
+    expect(readinessRefetch).toHaveBeenCalledOnce()
   })
 
   it.each([
@@ -356,6 +366,29 @@ describe('LifecycleEvents', () => {
     expect(markup).toContain('2026-08-08 11:00:00 UTC')
     expect(markup).toContain('>Detected</th>')
     expect(markup).not.toContain('>First seen</th>')
+  })
+
+  it('refreshes metrics, events, and readiness from the visible Refresh action', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(createElement(MemoryRouter, null, createElement(LifecycleEvents)))
+      })
+      const refresh = [...container.querySelectorAll('button')]
+        .find((candidate) => candidate.textContent === 'Refresh')
+      expect(refresh).toBeDefined()
+
+      await act(async () => refresh!.click())
+
+      expect(mocks.metrics.refetch).toHaveBeenCalledOnce()
+      expect(mocks.events.refetch).toHaveBeenCalledOnce()
+      expect(mocks.scheduleCoverage.refetch).toHaveBeenCalledOnce()
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
   })
 
   it('renders the empty table state and bounded pagination controls', () => {

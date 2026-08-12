@@ -57,7 +57,7 @@ type PageDispatch = (action: LifecyclePageAction) => void
 
 export function createLifecyclePageHandlers(
   dispatch: PageDispatch,
-  refreshers: { metrics: () => void; events: () => void },
+  refreshers: { metrics: () => void; events: () => void; readiness?: () => void },
 ) {
   return {
     setEventType: (value: string) => dispatch({ type: 'set_event_type', value }),
@@ -69,6 +69,7 @@ export function createLifecyclePageHandlers(
     refresh: () => {
       refreshers.metrics()
       refreshers.events()
+      refreshers.readiness?.()
     },
   }
 }

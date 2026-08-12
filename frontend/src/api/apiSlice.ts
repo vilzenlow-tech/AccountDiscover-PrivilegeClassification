@@ -473,7 +473,7 @@ export const api = createApi({
     }),
     getSchedules: build.query<Page<ScheduledScan>, void>({
       query: () => ({ url: '/schedules', params: { limit: 200 } }),
-      providesTags: ['Profiles'],
+      providesTags: ['Schedules'],
     }),
     getScheduleCoverage: build.query<ScheduleCoverage, void>({
       query: () => '/schedules/coverage',
@@ -481,19 +481,19 @@ export const api = createApi({
     }),
     enableDefaultSchedule: build.mutation<unknown, void>({
       query: () => ({ url: '/schedules/enable-default', method: 'POST' }),
-      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
+      invalidatesTags: ['Schedules', 'Profiles', 'Lifecycle', 'Dashboard'],
     }),
     createSchedule: build.mutation<ScheduledScan, ScheduledScanRequest>({
       query: (body) => ({ url: '/schedules', method: 'POST', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
     }),
     updateSchedule: build.mutation<ScheduledScan, { id: string; body: ScheduledScanRequest }>({
       query: ({ id, body }) => ({ url: `/schedules/${id}`, method: 'PUT', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
     }),
     deleteSchedule: build.mutation<unknown, string>({
       query: (id) => ({ url: `/schedules/${id}`, method: 'DELETE' }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
     }),
   }),
 })

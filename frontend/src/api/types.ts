@@ -111,6 +111,7 @@ export interface ScanProfile {
   description: string | null
   platforms: Platform[]
   mode: 'safe' | 'deep'
+  probe_selection?: Record<string, unknown> | null
   target_scope?: Record<string, unknown>
   throttle_ms?: number
   credential_strategy?: string
@@ -122,7 +123,7 @@ export interface ScanProfile {
   updated_at: string
 }
 
-export interface ScanProfileRequest { name: string; description?: string | null; platforms: Platform[]; mode: 'safe' | 'deep'; target_scope: Record<string, unknown>; timeout_seconds: number; retry_count: number; concurrency_limit: number; throttle_ms: number; credential_strategy: string; collect_password_policy: boolean }
+export interface ScanProfileRequest { name: string; description?: string | null; platforms: Platform[]; mode: 'safe' | 'deep'; probe_selection?: Record<string, unknown> | null; target_scope: Record<string, unknown>; timeout_seconds: number; retry_count: number; concurrency_limit: number; throttle_ms: number; credential_strategy: string; collect_password_policy: boolean }
 
 export interface Connector {
   id: string

@@ -13,6 +13,13 @@ export type ReadinessMessage = {
   showEnable: boolean
 }
 
+export type DetectionReadinessQuery = {
+  data?: ScheduleCoverage
+  isLoading: boolean
+  error?: unknown
+  refetch: () => unknown
+}
+
 /** Turns schedule coverage into what the reader should do about it. */
 export function detectionReadinessMessage(coverage: ScheduleCoverage): ReadinessMessage {
   if (coverage.detection_mode === 'no_assets' || coverage.assets_total === 0) {
@@ -53,12 +60,29 @@ export function detectionReadinessMessage(coverage: ScheduleCoverage): Readiness
   }
 }
 
-export default function DetectionReadiness() {
+export function DetectionReadiness({
+  coverageQuery,
+}: {
+  coverageQuery: DetectionReadinessQuery
+}) {
   const can = useCan()
-  const { data, isLoading, error } = useGetScheduleCoverageQuery()
   const [enableDefault, enableState] = useEnableDefaultScheduleMutation()
+  const { data, isLoading, error, refetch } = coverageQuery
 
-  if (isLoading || error || !data) return null
+  if (error) {
+    return (
+      <InlineAlert tone="slate">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <strong>Detection readiness unavailable.</strong>{' '}
+            Automatic discovery coverage could not be checked.
+          </div>
+          <ActionButton onClick={() => { void refetch() }}>Retry</ActionButton>
+        </div>
+      </InlineAlert>
+    )
+  }
+  if (isLoading || !data) return null
 
   const message = detectionReadinessMessage(data)
   const mayEnable = message.showEnable && can('scan:manage')
@@ -73,11 +97,19 @@ export default function DetectionReadiness() {
           ) : null}
         </div>
         {mayEnable ? (
-          <ActionButton onClick={() => enableDefault()}>
-            Enable daily discovery
+          <ActionButton
+            disabled={Boolean(enableState.isLoading)}
+            onClick={() => { void enableDefault() }}
+          >
+            {enableState.isLoading ? 'Enabling…' : 'Enable daily discovery'}
           </ActionButton>
         ) : null}
       </div>
     </InlineAlert>
   )
+}
+
+export default function ConnectedDetectionReadiness() {
+  const coverageQuery = useGetScheduleCoverageQuery()
+  return <DetectionReadiness coverageQuery={coverageQuery} />
 }

@@ -1,6 +1,38 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { detectionReadinessMessage } from './DetectionReadiness'
+const mocks = vi.hoisted(() => ({
+  roles: ['admin'] as string[],
+  enableDefault: vi.fn(),
+  enableState: {} as Record<string, unknown>,
+}))
+
+vi.mock('../../api/apiSlice', () => ({
+  useEnableDefaultScheduleMutation: () => [mocks.enableDefault, mocks.enableState],
+  useGetScheduleCoverageQuery: () => ({ isLoading: true, refetch: vi.fn() }),
+}))
+
+vi.mock('../../app/rbac', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../app/rbac')>()
+  return {
+    ...actual,
+    useCan: () => {
+      const permissions = actual.permissionsForRoles(mocks.roles)
+      return (permission: Parameters<typeof permissions.has>[0]) => permissions.has(permission)
+    },
+  }
+})
+
+import {
+  DetectionReadiness,
+  detectionReadinessMessage,
+  type DetectionReadinessQuery,
+} from './DetectionReadiness'
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
+  .IS_REACT_ACT_ENVIRONMENT = true
 
 const base = {
   assets_total: 10,
@@ -10,6 +42,46 @@ const base = {
   unscheduled_asset_ids: [] as string[],
   detection_mode: 'automatic' as const,
 }
+
+let root: Root | undefined
+let container: HTMLDivElement
+
+async function renderReadiness(query: DetectionReadinessQuery) {
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => {
+    root!.render(createElement(DetectionReadiness, { coverageQuery: query }))
+  })
+}
+
+function readyQuery(overrides: Partial<DetectionReadinessQuery> = {}): DetectionReadinessQuery {
+  return {
+    data: {
+      ...base,
+      assets_scheduled: 0,
+      assets_unscheduled: 10,
+      enabled_schedule_count: 0,
+      detection_mode: 'manual_only',
+    },
+    isLoading: false,
+    refetch: vi.fn(),
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  mocks.roles = ['admin']
+  mocks.enableDefault.mockReset()
+  mocks.enableDefault.mockReturnValue({ unwrap: () => Promise.resolve() })
+  mocks.enableState = {}
+})
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount())
+  container?.remove()
+  root = undefined
+})
 
 describe('detectionReadinessMessage', () => {
   it('is reassuring and offers no action when everything is scheduled', () => {
@@ -69,5 +141,62 @@ describe('detectionReadinessMessage', () => {
     })
 
     expect(message.detail.toLowerCase()).toContain('until someone')
+  })
+})
+
+describe('DetectionReadiness', () => {
+  it('renders readiness and invokes the one-click action for an authorized user', async () => {
+    await renderReadiness(readyQuery())
+
+    expect(container.textContent).toContain('Detection is manual only')
+    const button = [...container.querySelectorAll('button')]
+      .find((candidate) => candidate.textContent === 'Enable daily discovery')
+    expect(button).toBeDefined()
+    await act(async () => { button!.click(); await Promise.resolve() })
+    expect(mocks.enableDefault).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the backend-authorized action hidden from viewers', async () => {
+    mocks.roles = ['viewer']
+    await renderReadiness(readyQuery())
+
+    expect(container.textContent).toContain('Detection is manual only')
+    expect(container.textContent).not.toContain('Enable daily discovery')
+  })
+
+  it('disables duplicate submissions and names the pending state', async () => {
+    mocks.enableState = { isLoading: true }
+    await renderReadiness(readyQuery())
+
+    const button = [...container.querySelectorAll('button')]
+      .find((candidate) => candidate.textContent === 'Enabling…')
+    expect(button).toBeDefined()
+    expect(button?.disabled).toBe(true)
+  })
+
+  it('renders a neutral unavailable state with a working retry', async () => {
+    const refetch = vi.fn()
+    await renderReadiness(readyQuery({
+      data: undefined,
+      error: { status: 503, data: { detail: 'Coverage unavailable' } },
+      refetch,
+    }))
+
+    expect(container.textContent).toContain('Detection readiness unavailable')
+    const retry = [...container.querySelectorAll('button')]
+      .find((candidate) => candidate.textContent === 'Retry')
+    expect(retry).toBeDefined()
+    await act(async () => retry!.click())
+    expect(refetch).toHaveBeenCalledOnce()
+  })
+
+  it('surfaces an enable failure without hiding the readiness warning', async () => {
+    mocks.enableState = {
+      error: { status: 409, data: { detail: 'Default schedule already exists' } },
+    }
+    await renderReadiness(readyQuery())
+
+    expect(container.textContent).toContain('Detection is manual only')
+    expect(container.textContent).toContain('Default schedule already exists')
   })
 })
