@@ -17,6 +17,27 @@ router = APIRouter(prefix="/scan-profiles", tags=["scan-profiles"])
 _DEFAULTS = [
     # ── Catch-all ─────────────────────────────────────────────────────────────
     {"name": "Full Scan",           "description": "All enabled assets across all platforms",                                           "platforms": [],                                                              "mode": "safe"},
+    # Narrow enough to run hourly: account enumeration only, no entitlement
+    # expansion, sudoers parsing, or password-policy collection. Detection
+    # latency for a new privileged account drops from the full-scan interval
+    # to roughly an hour.
+    {
+        "name": "Account Inventory",
+        "description": "Account enumeration only — cheap enough to run hourly for fast new-account detection",
+        "platforms": [],
+        "mode": "safe",
+        "probe_selection": {
+            "probes": [
+                "getent_passwd",   # rhel, centos, ubuntu, sles
+                "get_localusers",  # windows
+                "dba_users",       # oracle_db
+                "server_logins",   # mssql
+                "mysql_users",     # mysql
+                "pg_roles",        # postgresql
+                "list_users",      # mongodb
+            ]
+        },
+    },
     # ── OS groups ─────────────────────────────────────────────────────────────
     {"name": "OS Scan",             "description": "All operating systems (no databases): Linux, Unix, Windows",                        "platforms": ["rhel","centos","ubuntu","sles","solaris","aix","hpux","windows"], "mode": "safe"},
     {"name": "Unix / Linux Scan",   "description": "All SSH-based Unix/Linux: RHEL, CentOS, Ubuntu, SLES, Solaris, AIX, HP-UX",        "platforms": ["rhel","centos","ubuntu","sles","solaris","aix","hpux"],         "mode": "safe"},
@@ -115,6 +136,7 @@ def seed_defaults(
             p = ScanProfile(
                 name=d["name"], description=d["description"],
                 platforms=d["platforms"], mode=ScanMode(d["mode"]),
+                probe_selection=d.get("probe_selection"),
                 target_scope={"all_enabled": True},
                 timeout_seconds=300, retry_count=1, concurrency_limit=10, throttle_ms=0,
                 credential_strategy="asset",

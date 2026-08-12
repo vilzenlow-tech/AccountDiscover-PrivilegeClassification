@@ -234,6 +234,68 @@ class TestAuth:
         assert r.status_code == 400
 
 
+class TestAccountInventoryProfile:
+    def test_seed_defaults_creates_account_inventory_profile(self, client, admin_token):
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        client.post("/api/v1/scan-profiles/seed-defaults", headers=headers)
+        client.post("/api/v1/scan-profiles/seed-defaults", headers=headers)
+        r = client.get("/api/v1/scan-profiles", headers=headers)
+        assert r.status_code == 200
+        names = [p["name"] for p in r.json()["items"]]
+        assert names.count("Account Inventory") == 1
+
+    def test_account_inventory_profile_is_narrowed_to_account_probes(
+        self, client, admin_token
+    ):
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        client.post("/api/v1/scan-profiles/seed-defaults", headers=headers)
+        r = client.get("/api/v1/scan-profiles", headers=headers)
+        profile = next(p for p in r.json()["items"] if p["name"] == "Account Inventory")
+        assert profile["description"] == (
+            "Account enumeration only — cheap enough to run hourly for fast "
+            "new-account detection"
+        )
+        assert profile["probe_selection"] == {
+            "probes": [
+                "getent_passwd",
+                "get_localusers",
+                "dba_users",
+                "server_logins",
+                "mysql_users",
+                "pg_roles",
+                "list_users",
+            ]
+        }
+        full_scan = next(p for p in r.json()["items"] if p["name"] == "Full Scan")
+        assert full_scan["probe_selection"] is None
+
+    def test_account_inventory_selection_is_authoritative_for_linux(
+        self, client, admin_token
+    ):
+        from app.collectors import get_collector
+        from app.services.lifecycle import enumeration_is_authoritative
+
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        client.post("/api/v1/scan-profiles/seed-defaults", headers=headers)
+        r = client.get("/api/v1/scan-profiles", headers=headers)
+        profile = next(p for p in r.json()["items"] if p["name"] == "Account Inventory")
+        collector = get_collector(Platform.rhel)
+        assert enumeration_is_authoritative(
+            profile["probe_selection"], collector.account_enumeration_probes
+        ) is True
+
+        missing_linux_probe = {
+            "probes": [
+                probe
+                for probe in profile["probe_selection"]["probes"]
+                if probe != "getent_passwd"
+            ]
+        }
+        assert enumeration_is_authoritative(
+            missing_linux_probe, collector.account_enumeration_probes
+        ) is False
+
+
 class TestUserManagement:
     def test_admin_can_create_assign_disable_and_reset_user(self, client, admin_token):
         created = client.post(
