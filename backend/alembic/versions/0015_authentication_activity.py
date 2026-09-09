@@ -1,6 +1,7 @@
 """Authentication activity and retention policy."""
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "0015"
 down_revision = "0014"
@@ -25,7 +26,7 @@ def upgrade():
         sa.Column("browser", sa.String(80), nullable=False),
         sa.Column("operating_system", sa.String(80), nullable=False),
         sa.Column("new_environment", sa.Boolean(), nullable=False),
-        sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.CheckConstraint("method IN ('password', 'passkey')"),
     )
     op.create_index("ix_authentication_activities_user_id", "authentication_activities", ["user_id"])

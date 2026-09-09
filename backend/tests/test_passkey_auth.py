@@ -4,6 +4,8 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 
 import cbor2
 import pytest
@@ -289,3 +291,31 @@ def test_activity_cleanup_deletes_rows_past_the_retention_period(setup):
         from app.services.authentication import purge_expired_authentication_activities
         assert purge_expired_authentication_activities(db) == 1
         assert db.query(AuthenticationActivity).count() == 0
+
+
+def test_activity_migration_assigns_an_occurrence_default(monkeypatch):
+    path = Path(__file__).parents[1] / "alembic" / "versions" / "0015_authentication_activity.py"
+    spec = spec_from_file_location("authentication_activity_migration", path)
+    assert spec and spec.loader
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    created = {}
+
+    class Operations:
+        def add_column(self, *args):
+            return None
+
+        def create_check_constraint(self, *args):
+            return None
+
+        def create_table(self, name, *columns):
+            created[name] = columns
+
+        def create_index(self, *args):
+            return None
+
+    monkeypatch.setattr(migration, "op", Operations())
+    migration.upgrade()
+
+    occurred_at = next(column for column in created["authentication_activities"] if column.name == "occurred_at")
+    assert occurred_at.server_default is not None
