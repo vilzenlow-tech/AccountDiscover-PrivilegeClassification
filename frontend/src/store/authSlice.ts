@@ -1,10 +1,11 @@
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit'
 import type { RootState } from './index'
+import { authenticateWithPasskey } from '../api/authentication'
 
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
+const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
 const tokenKey = 'adpct.auth'
 
-type User = { id: string; email: string; fullName: string | null; roles: string[]; isActive: boolean; mustChangePassword: boolean }
+type User = { id: string; email: string; fullName: string | null; roles: string[]; isActive: boolean; mustChangePassword: boolean; enrollmentRequired: boolean }
 type AuthState = { accessToken: string | null; refreshToken: string | null; user: User | null; status: 'idle' | 'loading' | 'ready' | 'failed'; error: string | null }
 type ApiUser = {
   id: string
@@ -16,6 +17,7 @@ type ApiUser = {
   is_active?: boolean
   mustChangePassword?: boolean
   must_change_password?: boolean
+  enrollment_required?: boolean
 }
 type ApiToken = {
   accessToken?: string
@@ -25,6 +27,7 @@ type ApiToken = {
   user?: ApiUser
   mustChangePassword?: boolean
   must_change_password?: boolean
+  enrollment_required?: boolean
 }
 
 const saved = readSavedAuth()
@@ -59,6 +62,7 @@ function mapUser(user: ApiUser): User {
     roles: user.roles,
     isActive: user.isActive ?? user.is_active ?? true,
     mustChangePassword: user.mustChangePassword ?? user.must_change_password ?? false,
+    enrollmentRequired: user.enrollment_required ?? false,
   }
 }
 
@@ -69,8 +73,15 @@ export const login = createAsyncThunk('auth/login', async (payload: { email: str
   return {
     accessToken,
     refreshToken,
-    user: token.user ? mapUser(token.user) : { id: '', email: payload.email, fullName: null, roles: [], isActive: true, mustChangePassword: token.mustChangePassword ?? token.must_change_password ?? false },
+    user: token.user ? mapUser(token.user) : { id: '', email: payload.email, fullName: null, roles: [], isActive: true, mustChangePassword: token.mustChangePassword ?? token.must_change_password ?? false, enrollmentRequired: token.enrollment_required ?? false },
   }
+})
+
+export const loginWithPasskey = createAsyncThunk('auth/loginWithPasskey', async (email: string) => {
+  const token = await authenticateWithPasskey<ApiToken>(email)
+  const accessToken = token.accessToken ?? token.access_token ?? ''
+  const user = await authRequest<ApiUser>('/auth/me', undefined, accessToken)
+  return { accessToken, refreshToken: token.refreshToken ?? token.refresh_token ?? '', user: mapUser(user) }
 })
 
 export const changePassword = createAsyncThunk('auth/changePassword', async (payload: { currentPassword: string; newPassword: string }, { getState }) => {
@@ -114,6 +125,9 @@ const authSlice = createSlice({
   extraReducers: (builder) => {
     builder
       .addCase(login.pending, markLoading)
+      .addCase(loginWithPasskey.pending, markLoading)
+      .addCase(loginWithPasskey.fulfilled, saveSession)
+      .addCase(loginWithPasskey.rejected, markFailed)
       .addCase(changePassword.pending, markLoading)
       .addCase(login.fulfilled, saveSession)
       .addCase(changePassword.fulfilled, saveSession)

@@ -5,16 +5,16 @@ import uuid
 
 import structlog
 
-from app.workers.celery_app import celery
 from app.db import SessionLocal
+from app.workers.celery_app import celery
 
 log = structlog.get_logger("adpct.worker")
 
 
 @celery.task(bind=True, max_retries=3, default_retry_delay=30, name="adpct.run_target")
 def run_target_task(self, job_target_id: str) -> dict:
-    from app.services.scan_service import run_target, finalize_job
     from app.models.job import DiscoveryJobTarget
+    from app.services.scan_service import finalize_job, run_target
 
     tid = uuid.UUID(job_target_id)
     with SessionLocal() as db:
@@ -45,9 +45,10 @@ def run_target_task(self, job_target_id: str) -> dict:
 @celery.task(name="adpct.dispatch_job")
 def dispatch_job_task(job_id: str) -> dict:
     """Fan-out: enqueue one run_target_task per target in the job."""
-    from app.models.job import DiscoveryJobTarget, DiscoveryJob
-    from app.models.enums import JobStatus
     from datetime import UTC, datetime
+
+    from app.models.enums import JobStatus
+    from app.models.job import DiscoveryJob, DiscoveryJobTarget
 
     jid = uuid.UUID(job_id)
     with SessionLocal() as db:
@@ -64,3 +65,16 @@ def dispatch_job_task(job_id: str) -> dict:
         for t in targets:
             run_target_task.delay(str(t.id))
     return {"status": "dispatched", "targets": len(targets)}
+
+
+@celery.task(name="adpct.purge_authentication_activity")
+def purge_authentication_activity_task() -> dict:
+    from app.services.authentication import purge_expired_authentication_activities
+
+    with SessionLocal() as db:
+        try:
+            return {"deleted": purge_expired_authentication_activities(db)}
+        except Exception:
+            db.rollback()
+            log.exception("authentication_activity.purge_failed")
+            raise

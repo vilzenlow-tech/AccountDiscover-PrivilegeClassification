@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from celery import Celery
+from celery.schedules import crontab
+
 from app.config import get_settings
 
 settings = get_settings()
@@ -22,4 +24,10 @@ celery.conf.update(
     worker_prefetch_multiplier=1,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
+    beat_schedule={
+        "purge-authentication-activity": {
+            "task": "adpct.purge_authentication_activity",
+            "schedule": crontab(hour=0, minute=15),
+        },
+    },
 )

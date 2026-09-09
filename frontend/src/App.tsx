@@ -18,6 +18,8 @@ import AgentDetail from './pages/connectors/AgentDetail'
 import Reports from './pages/reports/Reports'
 import AuditLogs from './pages/audit/AuditLogs'
 import Settings from './pages/settings/Settings'
+import AuthenticationSettings from './pages/settings/AuthenticationSettings'
+import Passkeys from './pages/settings/Passkeys'
 import UserManagement from './pages/users/UserManagement'
 import { ChangePasswordPage, LoginPage } from './pages/Auth'
 import { fetchMe, logout, selectAuth } from './store/authSlice'
@@ -28,6 +30,7 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/enroll-passkey" element={<Passkeys enrollment />} />
         <Route path="/change-password" element={<ChangePasswordPage />} />
         <Route path="/*" element={<ProtectedConsole />} />
       </Routes>
@@ -46,6 +49,7 @@ function ProtectedConsole() {
 
   if (!auth.accessToken) return <Navigate to="/login" replace state={{ from: location.pathname }} />
   if (auth.user?.mustChangePassword) return <Navigate to="/change-password" replace />
+  if (auth.user?.enrollmentRequired) return <Navigate to="/enroll-passkey" replace />
 
   return (
     <AppShell userEmail={auth.user?.email} roles={auth.user?.roles} onLogout={() => dispatch(logout())}>
@@ -73,6 +77,8 @@ function ConsoleRoutes() {
       <Route path="reports" element={<Reports />} />
       <Route path="audit" element={<AuditLogs />} />
       <Route path="users" element={<UserManagement />} />
+      <Route path="authentication" element={<AuthenticationSettings />} />
+      <Route path="my-passkeys" element={<Passkeys />} />
       <Route path="settings" element={<Settings />} />
       <Route path="*" element={<Pending title="Not found" note="This route does not exist." />} />
     </Routes>

@@ -32,6 +32,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/reports', label: 'Reports / Exports' },
       { to: '/audit', label: 'Audit Logs' },
       { to: '/users', label: 'User Management', permission: 'user:manage' },
+      { to: '/authentication', label: 'Authentication', permission: 'settings:manage' },
+      { to: '/my-passkeys', label: 'My Passkeys' },
       { to: '/settings', label: 'Settings' },
     ],
   },
