@@ -1,35 +1,41 @@
 """SQLAlchemy ORM models."""
-from app.models.tag import AssetTag, Tag  # must precede asset (adds Asset.tag_assignments)
-from app.models.asset import Asset, AssetGroup, asset_group_members
-from app.models.audit import AuditLog
 from app.models.account import (
     Account,
     AccountEntitlement,
     DiscoveryResultRaw,
 )
+from app.models.asset import Asset, AssetGroup, asset_group_members
+from app.models.audit import AuditLog
+from app.models.authentication import (
+    AuthenticationActivity,
+    AuthenticationChallenge,
+    AuthenticationPolicy,
+    Passkey,
+)
 from app.models.connector import Connector, Credential
 from app.models.connector_agent import (  # must precede finding (FK: privilege_findings → connector_agent_jobs)
     ConnectorAgent,
-    ConnectorEnrollmentToken,
-    ConnectorAgentSettings,
     ConnectorAgentHeartbeat,
     ConnectorAgentJob,
+    ConnectorAgentLog,
     ConnectorAgentResult,
     ConnectorAgentResultChunk,
-    ConnectorAgentLog,
+    ConnectorAgentSettings,
+    ConnectorEnrollmentToken,
 )
 from app.models.exception_rule import PrivilegeException
-from app.models.finding import PrivilegeFinding, FindingReviewState
+from app.models.finding import FindingReviewState, PrivilegeFinding
 from app.models.job import (
+    BulkImportJob,
     DiscoveryJob,
     DiscoveryJobTarget,
+    ScanBlackoutWindow,
     ScanProfile,
     ScheduledScan,
-    ScanBlackoutWindow,
-    BulkImportJob,
 )
 from app.models.notification import Notification
 from app.models.rule import ClassificationRule
+from app.models.tag import AssetTag, Tag  # must precede asset (adds Asset.tag_assignments)
 from app.models.user import Role, User, user_roles
 
 __all__ = [
@@ -66,4 +72,8 @@ __all__ = [
     "ConnectorAgentResult",
     "ConnectorAgentResultChunk",
     "ConnectorAgentLog",
+    "AuthenticationPolicy",
+    "AuthenticationChallenge",
+    "Passkey",
+    "AuthenticationActivity",
 ]

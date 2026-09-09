@@ -9,18 +9,29 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models.user import User
-from app.schemas.auth import ChangePasswordRequest, LoginRequest, RefreshRequest, TokenResponse, UserOut
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    LoginRequest,
+    RefreshRequest,
+    TokenResponse,
+    UserOut,
+)
 from app.security import (
-    create_access_token,
-    create_refresh_token,
+    Principal,
     decode_token,
     get_current_principal,
     hash_password,
     permissions_for_roles,
     verify_password,
-    Principal,
 )
 from app.services.audit import log_action
+from app.services.authentication import (
+    enforce_method,
+    has_passkey,
+    issue_tokens,
+    policy_method,
+    record_authentication_activity,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -52,6 +63,9 @@ def validate_password_strength(password: str, *, username: str | None = None, em
 @router.post("/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == body.email).first()
+    if policy_method(db) == "passkey" and user and has_passkey(db, user.id):
+        # A disabled authentication method must never lock out passkey users.
+        enforce_method(db, "password")
 
     # Always perform a dummy hash check when user not found to prevent timing attacks.
     password_ok = verify_password(body.password, user.password_hash) if user else False
@@ -73,16 +87,14 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account inactive")
+    enrollment = policy_method(db) == "passkey" and not has_passkey(db, user.id)
+    if not enrollment:
+        enforce_method(db, "password")
 
     # Reset lockout counter on successful authentication.
     user.failed_login_attempts = 0
     user.last_login_at = datetime.now(UTC)
-
-    roles = [r.name for r in user.roles]
-    access = create_access_token(str(user.id), roles)
-    refresh = create_refresh_token(str(user.id))
-    from app.config import get_settings
-    ttl = get_settings().access_token_ttl_min * 60
+    record_authentication_activity(db, user, "password", request)
 
     log_action(
         db,
@@ -93,12 +105,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         user_agent=request.headers.get("user-agent"),
     )
     db.commit()
-    return TokenResponse(
-        access_token=access,
-        refresh_token=refresh,
-        expires_in=ttl,
-        must_change_password=user.must_change_password,
-    )
+    return issue_tokens(user, "password", enrollment)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -109,12 +116,11 @@ def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == data["sub"]).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
-    roles = [r.name for r in user.roles]
-    access = create_access_token(str(user.id), roles)
-    new_refresh = create_refresh_token(str(user.id))
-    from app.config import get_settings
-    ttl = get_settings().access_token_ttl_min * 60
-    return TokenResponse(access_token=access, refresh_token=new_refresh, expires_in=ttl)
+    method = data.get("amr", "password")
+    if data.get("enrollment_required"):
+        raise HTTPException(403, "Enrollment sessions cannot be refreshed")
+    enforce_method(db, method)
+    return issue_tokens(user, method)
 
 
 @router.post("/change-password")
@@ -152,4 +158,6 @@ def me(principal: Principal = Depends(get_current_principal), db: Session = Depe
         is_active=user.is_active,
         must_change_password=user.must_change_password,
         permissions=sorted(permissions_for_roles(principal.roles)),
+        authentication_method=principal.authentication_method,
+        enrollment_required=principal.enrollment_required,
     )

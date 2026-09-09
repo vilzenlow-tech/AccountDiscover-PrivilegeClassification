@@ -26,6 +26,7 @@ from app.api.v1 import (
     exports,
     findings,
     password_policy,
+    passkeys,
     rules,
     scans,
     scan_profiles,
@@ -145,6 +146,7 @@ def app_status() -> dict[str, str | bool]:
 # Routers
 PREFIX = "/api/v1"
 app.include_router(auth.router, prefix=PREFIX)
+app.include_router(passkeys.router, prefix=PREFIX)
 app.include_router(users.router, prefix=PREFIX)
 app.include_router(assets.router, prefix=PREFIX)
 app.include_router(assets.group_router, prefix=PREFIX)

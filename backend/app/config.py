@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     refresh_token_ttl_min: int = Field(default=720, alias="APP_REFRESH_TOKEN_TTL_MIN")
     cors_origins: str = Field(default="http://localhost:5173", alias="APP_CORS_ORIGINS")
     rate_limit_login_per_min: int = Field(default=5, alias="APP_RATE_LIMIT_LOGIN_PER_MIN")
+    webauthn_rp_id: str | None = Field(default=None, alias="APP_WEBAUTHN_RP_ID")
+    webauthn_origin: str | None = Field(default=None, alias="APP_WEBAUTHN_ORIGIN")
     # Inactivity tiering thresholds (days). Governance defaults: 30 warn / 90 critical.
     inactivity_warn_days: int = Field(default=30, alias="INACTIVITY_WARN_DAYS")
     inactivity_critical_days: int = Field(default=90, alias="INACTIVITY_CRITICAL_DAYS")

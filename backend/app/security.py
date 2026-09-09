@@ -44,9 +44,11 @@ def create_access_token(sub: str, roles: list[str], extra: dict[str, Any] | None
     return jwt.encode(payload, _settings.secret_key, algorithm=_settings.jwt_alg)
 
 
-def create_refresh_token(sub: str) -> str:
+def create_refresh_token(sub: str, extra: dict[str, Any] | None = None) -> str:
     exp = _now() + timedelta(minutes=_settings.refresh_token_ttl_min)
     payload = {"sub": sub, "type": "refresh", "exp": exp, "iat": _now()}
+    if extra:
+        payload.update(extra)
     return jwt.encode(payload, _settings.secret_key, algorithm=_settings.jwt_alg)
 
 
@@ -132,13 +134,15 @@ def permissions_for_roles(roles: list[str]) -> set[Permission]:
 
 
 class Principal:
-    __slots__ = ("id", "email", "roles", "permissions")
+    __slots__ = ("id", "email", "roles", "permissions", "authentication_method", "enrollment_required")
 
     def __init__(self, id: str, email: str, roles: list[str]) -> None:
         self.id = id
         self.email = email
         self.roles = roles
         self.permissions = permissions_for_roles(roles)
+        self.authentication_method = "password"
+        self.enrollment_required = False
 
     def has_role(self, *allowed: str) -> bool:
         return any(r in self.roles for r in allowed)
@@ -165,6 +169,17 @@ def get_current_principal(
     user = db.query(User).filter(User.id == data["sub"]).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive")
+    from app.services.authentication import enforce_method, has_passkey
+    method = data.get("amr", "password")
+    enrollment = data.get("enrollment_required", False)
+    if enrollment:
+        allowed = {"/api/v1/auth/me", "/api/v1/auth/change-password", "/api/v1/auth/passkeys",
+                   "/api/v1/auth/passkeys/register/options", "/api/v1/auth/passkeys/register/verify"}
+        finished = has_passkey(db, user.id) and request.url.path not in {"/api/v1/auth/me", "/api/v1/auth/passkeys"}
+        if request.url.path not in allowed or finished:
+            raise HTTPException(403, "Passkey enrollment required. Sign in with your passkey after enrollment.")
+    else:
+        enforce_method(db, method)
     if user.must_change_password and request.url.path not in {
         "/api/v1/auth/change-password",
         "/api/v1/auth/me",
@@ -173,7 +188,10 @@ def get_current_principal(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Password change required before accessing this resource",
         )
-    return Principal(id=str(user.id), email=user.email, roles=[r.name for r in user.roles])
+    principal = Principal(id=str(user.id), email=user.email, roles=[r.name for r in user.roles])
+    principal.authentication_method = method
+    principal.enrollment_required = enrollment
+    return principal
 
 
 def require_roles(*allowed: str):

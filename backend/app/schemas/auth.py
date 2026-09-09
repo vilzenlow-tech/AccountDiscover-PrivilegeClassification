@@ -15,6 +15,8 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int
     must_change_password: bool = False
+    authentication_method: str = "password"
+    enrollment_required: bool = False
 
 
 class RefreshRequest(BaseModel):
@@ -36,3 +38,5 @@ class UserOut(BaseModel):
     is_active: bool
     must_change_password: bool
     permissions: list[str] = []
+    authentication_method: str = "password"
+    enrollment_required: bool = False
