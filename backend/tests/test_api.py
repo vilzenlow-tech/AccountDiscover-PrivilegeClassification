@@ -470,7 +470,7 @@ class TestAccounts:
     def test_live_account_without_scan_evidence_is_rejected(self, monkeypatch, _seed_db):
         from app.services.scan_service import _upsert_accounts
 
-        monkeypatch.setattr("app.services.scan_service.get_settings", lambda: type("Settings", (), {"collector_mode": "live"})())
+        monkeypatch.setattr("app.services.scan_persistence.get_settings", lambda: type("Settings", (), {"collector_mode": "live"})())
         result = CollectionResult(
             platform=Platform.rhel,
             probes=[],
