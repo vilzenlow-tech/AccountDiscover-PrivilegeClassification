@@ -82,6 +82,10 @@ class PasswordPolicy(Base):
         ForeignKey("discovery_jobs.id", ondelete="SET NULL"),
         nullable=True,
     )
+    connector_agent_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("connector_agent_jobs.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
     platform: Mapped[Platform] = mapped_column(
         PgEnum(Platform, name="platform_enum", create_type=False),
         nullable=False,

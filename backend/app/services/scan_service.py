@@ -6,35 +6,26 @@ computation, and writing normalized accounts + findings back to the DB.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime
 
 import structlog
 from sqlalchemy.orm import Session
 
 from app.collectors import get_collector
-from app.collectors.base import CollectionResult, NormalizedAccount
+from app.collectors.base import CollectionResult
 from app.config import get_settings
-from app.models.account import Account, AccountEntitlement, DiscoveryResultRaw
+from app.models.account import Account
 from app.models.asset import Asset
 from app.models.enums import (
-    AuthSource,
     CredentialMode,
-    EnabledStatus,
-    InteractiveStatus,
     JobStatus,
     Platform,
     PRIVILEGE_SEVERITY,
-    PrincipalType,
     PrivilegeClass,
     ScanType,
 )
-from app.models.finding import FindingReviewState, PrivilegeFinding
+from app.models.finding import PrivilegeFinding
 from app.models.job import DiscoveryJob, DiscoveryJobTarget
-from app.models.notification import Notification
-from app.models.rule import ClassificationRule
-from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
-from app.services.activity import compute_activity_status
 
 log = structlog.get_logger("adpct.scan")
 
@@ -62,7 +53,6 @@ _PLATFORM_KIND: dict[Platform, str] = {
 
 def _resolve_credential(db: Session, asset: Asset):
     """Return a CollectorCredential for the asset, or None in mock mode."""
-    from app.config import get_settings
     if get_settings().collector_mode == "mock":
         return None
 
@@ -130,7 +120,6 @@ def _get_connector_options(db: Session, asset: Asset) -> dict:
     These are merged into target.options so collectors (especially DB ones)
     can read settings like sslmode, dbname, service_name, etc.
     """
-    from app.config import get_settings
     if get_settings().collector_mode == "mock":
         return {}
 
@@ -258,11 +247,12 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
     ) if job_row else CredentialMode.asset
 
     try:
-        from app.collectors.base import Target as CollectorTarget, Credential as CollectorCredential
+        from app.collectors.base import Target as CollectorTarget
         # Start with asset tags, then layer in connector-level options (sslmode,
         # dbname, service_name, etc.) so collectors can read them via target.options.
         target_opts = dict(asset.tags or {})
         target_opts.update(_get_connector_options(db, asset))
+        target_opts["scan_type"] = scan_type_value
         # SSH TOFU fingerprint always wins over any connector option of the same key.
         if asset.ssh_host_fingerprint:
             target_opts["ssh_host_fingerprint"] = asset.ssh_host_fingerprint
@@ -298,11 +288,12 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             result,
             raw_evidence_refs=raw_evidence_refs,
         )
-        _evaluate_and_write_findings(db, target_row.job_id, asset, accounts, normalized)
+        partial = not result.entitlements_complete
+        _evaluate_and_write_findings(db, target_row.job_id, asset, accounts, normalized, partial=partial)
 
         # Always run: generate PWPOL-019/PWPOL-008 findings for accounts where
         # password_never_expires=True (detected from shadow field 5).
-        pne_count = _generate_password_never_expires_findings(db, asset, accounts, normalized)
+        pne_count = _generate_password_never_expires_findings(db, asset, accounts, normalized, partial=partial)
 
         # Optional: full password policy collection (enabled per-job via collect_password_policy)
         policies_count = 0
@@ -311,7 +302,7 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
                 db, asset, accounts, result, job_id=target_row.job_id
             )
 
-        target_row.status = JobStatus.success
+        target_row.status = JobStatus.partial_success if partial else JobStatus.success
         target_row.finished_at = datetime.now(UTC)
         if target_row.started_at:
             target_row.duration_ms = int(
@@ -323,6 +314,8 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             "connector_id": (job_row.scope or {}).get("connector_id") if job_row else None,
             "accounts": len(accounts),
             "probes": len(result.probes),
+            "entitlements_complete": result.entitlements_complete,
+            "warnings": result.warnings,
             **({"password_never_expires": pne_count} if pne_count else {}),
             **({"policies": policies_count} if collect_policy_flag else {}),
         }
@@ -357,551 +350,12 @@ def _fail_target(db: Session, row: DiscoveryJobTarget, bucket: str, detail: str)
 # Persist raw probe results
 # ---------------------------------------------------------------------------
 
-def _persist_raw(db: Session, job_target_id: uuid.UUID, result: CollectionResult) -> list[str]:
-    raw_refs: list[str] = []
-    for probe in result.probes:
-        raw = DiscoveryResultRaw(
-            job_target_id=job_target_id,
-            probe_key=probe.probe_key,
-            command=probe.command,
-            exit_code=probe.exit_code,
-            stderr_excerpt=probe.stderr_excerpt,
-            output=probe.output,
-            output_hash=probe.output_hash,
-            duration_ms=probe.duration_ms,
-            collected_at=probe.collected_at,
-        )
-        db.add(raw)
-        db.flush()
-        raw_refs.append(str(raw.id))
-    return raw_refs
+from app.services.password_policy_ingestion import _upsert_password_policies
+from app.services.scan_persistence import (
+    _persist_raw, _upsert_accounts, _evaluate_and_write_findings,
+    _generate_password_never_expires_findings,
+)
 
-
-# ---------------------------------------------------------------------------
-# Upsert normalized accounts
-# ---------------------------------------------------------------------------
-
-def _upsert_accounts(
-    db: Session,
-    asset: Asset,
-    result: CollectionResult,
-    raw_evidence_refs: list[str] | None = None,
-) -> tuple[list[Account], list[NormalizedAccount]]:
-    """Upsert accounts and their entitlements.
-
-    Returns a parallel pair of ORM Account rows and the original
-    NormalizedAccount objects from the collector.  The NAs are threaded
-    through so that ``_evaluate_and_write_findings`` can use their
-    entitlements directly rather than reading the stale SQLAlchemy
-    relationship cache (bulk DELETE does not invalidate the in-memory list).
-    """
-    _collector_mode = get_settings().collector_mode
-    if _collector_mode == "live" and result.accounts and not raw_evidence_refs:
-        raise RuntimeError(
-            "Cannot persist live account results without raw scan evidence references."
-        )
-
-    rows: list[Account] = []
-    nas: list[NormalizedAccount] = []
-    now = datetime.now(UTC)
-
-    for na in result.accounts:
-        existing = (
-            db.query(Account)
-            .filter(
-                Account.asset_id == asset.id,
-                Account.account_name == na.account_name,
-                Account.auth_source == na.auth_source,
-            )
-            .first()
-        )
-        if existing:
-            acc = existing
-            acc.updated_at = now
-        else:
-            acc = Account(
-                asset_id=asset.id,
-                platform=asset.platform,
-                discovered_at=now,
-            )
-            db.add(acc)
-
-        acc.source_type = na.source_type
-        acc.account_name = na.account_name
-        acc.principal_type = na.principal_type
-        acc.auth_source = na.auth_source
-        acc.enabled_status = na.enabled_status
-        acc.interactive_status = na.interactive_status
-        acc.last_login = na.last_login
-        acc.last_login_source = na.last_login_source
-        acc.is_shared = na.is_shared
-        acc.password_never_expires = na.password_never_expires
-        acc.password_last_changed = na.password_last_changed
-        acc.password_expires_at = na.password_expires_at
-        acc.account_expires_at = na.account_expires_at
-        acc.platform_created_at = na.platform_created_at
-        acc.never_logged_in = na.never_logged_in
-        acc.collection_mode = _collector_mode
-        acc.activity_status = compute_activity_status(na.last_login, na.never_logged_in)
-        acc.owner = na.owner
-        acc.evidence_summary = na.evidence_summary
-        acc.raw_evidence_refs = list(raw_evidence_refs or [])
-
-        # Windows interactive classification fields (None for non-Windows accounts)
-        if na.win_interactive_confidence:
-            acc.interactive_confidence = na.win_interactive_confidence
-        if na.win_interactive_detection_method is not None:
-            acc.interactive_detection_method = na.win_interactive_detection_method
-        if na.win_interactive_evidence is not None:
-            acc.interactive_evidence_summary = na.win_interactive_evidence
-        if na.win_allows_local_logon is not None:
-            acc.allows_local_logon = na.win_allows_local_logon
-        if na.win_allows_remote_interactive is not None:
-            acc.allows_remote_interactive_logon = na.win_allows_remote_interactive
-        if na.win_allows_service_logon is not None:
-            acc.allows_service_logon = na.win_allows_service_logon
-        if na.win_allows_batch_logon is not None:
-            acc.allows_batch_logon = na.win_allows_batch_logon
-        if na.win_allows_network_logon is not None:
-            acc.allows_network_logon = na.win_allows_network_logon
-        if na.win_last_observed_logon_type is not None:
-            acc.interactive_last_observed_logon_type = str(na.win_last_observed_logon_type)
-        if na.win_review_required_reason is not None:
-            acc.review_required_reason = na.win_review_required_reason
-        if na.principal_source is not None:
-            acc.principal_source = na.principal_source
-
-        db.flush()
-
-        # Replace entitlements for this scan.
-        # NOTE: bulk DELETE does not invalidate the SQLAlchemy relationship
-        # cache on `acc`, so we do NOT read back acc.entitlements later —
-        # we use the original NormalizedAccount (na) instead.
-        db.query(AccountEntitlement).filter(AccountEntitlement.account_id == acc.id).delete()
-        for ent in na.entitlements:
-            db.add(
-                AccountEntitlement(
-                    account_id=acc.id,
-                    kind=ent.kind,
-                    name=ent.name,
-                    scope=ent.scope,
-                    source=ent.source,
-                    inherited=ent.inherited,
-                    via=ent.via,
-                    attributes=ent.attributes or {},
-                )
-            )
-        db.flush()
-        rows.append(acc)
-        nas.append(na)
-    return rows, nas
-
-
-# ---------------------------------------------------------------------------
-# Password policy upsert (runs when collect_password_policy=True in the job)
-# ---------------------------------------------------------------------------
-
-def _upsert_password_policies(
-    db: Session,
-    asset: Asset,
-    accounts: list[Account],
-    result: "CollectionResult",
-    job_id: uuid.UUID,
-) -> int:
-    """Persist normalized password policies from a scan result.
-
-    For each NormalizedPasswordPolicy in result.password_policies:
-      1. Find-or-create PasswordPolicy by (asset_id, policy_source, policy_name).
-      2. Update all fields and link to the discovery job.
-      3. Create/update AccountPolicyException rows for per-account deviations.
-      4. Delete stale findings and re-run the rules engine.
-
-    Returns the count of policies upserted.
-    """
-    from app.collectors.base import NormalizedPasswordPolicy as NPP
-    from app.models.enums import PolicyScope, PolicySource
-    from app.models.password_policy import (
-        AccountPolicyException,
-        PasswordPolicy,
-        PasswordPolicyFinding,
-    )
-    from app.services.password_policy_rules import evaluate_policy
-
-    now = datetime.now(UTC)
-    upserted = 0
-
-    for np in result.password_policies:
-        try:
-            # Coerce string values to enums (collectors emit string values)
-            try:
-                p_source = PolicySource(np.policy_source)
-            except ValueError:
-                p_source = PolicySource.unknown
-            try:
-                p_scope = PolicyScope(np.policy_scope)
-            except ValueError:
-                p_scope = PolicyScope.host
-
-            # ── Find-or-create ────────────────────────────────────────────
-            pol = (
-                db.query(PasswordPolicy)
-                .filter(
-                    PasswordPolicy.asset_id == asset.id,
-                    PasswordPolicy.policy_source == p_source,
-                    PasswordPolicy.policy_name == (np.policy_name or ""),
-                )
-                .first()
-            )
-            if pol is None:
-                pol = PasswordPolicy(asset_id=asset.id, discovered_at=now)
-                db.add(pol)
-
-            pol.job_id = job_id
-            pol.platform = asset.platform
-            pol.policy_source = p_source
-            pol.policy_scope = p_scope
-            pol.policy_name = np.policy_name or ""
-            pol.is_effective_policy = np.is_effective_policy
-            pol.precedence = np.precedence
-            pol.applies_to = np.applies_to
-            pol.min_password_length = np.min_password_length
-            pol.complexity_enabled = np.complexity_enabled
-            pol.password_history_count = np.password_history_count
-            pol.max_password_age_days = np.max_password_age_days
-            pol.min_password_age_days = np.min_password_age_days
-            pol.reversible_encryption_enabled = np.reversible_encryption_enabled
-            pol.lockout_threshold = np.lockout_threshold
-            pol.lockout_duration_minutes = np.lockout_duration_minutes
-            pol.reset_lockout_counter_after_minutes = np.reset_lockout_counter_after_minutes
-            pol.dictionary_check_enabled = np.dictionary_check_enabled
-            pol.min_char_classes = np.min_char_classes
-            pol.min_uppercase = np.min_uppercase
-            pol.min_lowercase = np.min_lowercase
-            pol.min_digits = np.min_digits
-            pol.min_special_chars = np.min_special_chars
-            pol.external_policy_enforced = np.external_policy_enforced
-            pol.requires_external_review = np.requires_external_review
-            pol.evidence_summary = np.evidence_summary
-            pol.collection_error = np.collection_error
-            pol.confidence_score = np.confidence_score
-            db.flush()
-
-            # ── Account exceptions ────────────────────────────────────────
-            # Build name→Account lookup from the accounts collected this scan.
-            acc_by_name: dict[str, Account] = {a.account_name: a for a in accounts}
-
-            for exc_data in (np.account_exceptions or []):
-                acc_obj = acc_by_name.get(exc_data.account_name)
-                acc_id = acc_obj.id if acc_obj else None
-
-                # Find or create by (policy_id, account_id OR account_name in evidence, exception_type)
-                existing_exc = None
-                if acc_id is not None:
-                    existing_exc = (
-                        db.query(AccountPolicyException)
-                        .filter(
-                            AccountPolicyException.policy_id == pol.id,
-                            AccountPolicyException.account_id == acc_id,
-                            AccountPolicyException.exception_type == exc_data.exception_type,
-                        )
-                        .first()
-                    )
-
-                if existing_exc is None:
-                    exc_row = AccountPolicyException(
-                        asset_id=asset.id,
-                        account_id=acc_id,
-                        policy_id=pol.id,
-                        exception_type=exc_data.exception_type,
-                        evidence={**exc_data.evidence, "account_name": exc_data.account_name},
-                        discovered_at=now,
-                    )
-                    db.add(exc_row)
-                else:
-                    existing_exc.evidence = {
-                        **exc_data.evidence,
-                        "account_name": exc_data.account_name,
-                    }
-            db.flush()
-
-            # ── Re-run rules engine ───────────────────────────────────────
-            exceptions = list(pol.exceptions)
-            db.query(PasswordPolicyFinding).filter(
-                PasswordPolicyFinding.policy_id == pol.id
-            ).delete()
-            for finding in evaluate_policy(pol, exceptions):
-                db.add(finding)
-            db.flush()
-
-            upserted += 1
-            log.info(
-                "policy.upserted",
-                asset_id=str(asset.id),
-                policy_name=np.policy_name,
-                policy_source=np.policy_source,
-            )
-        except Exception as exc:
-            log.warning(
-                "policy.upsert_failed",
-                asset_id=str(asset.id),
-                policy_name=getattr(np, "policy_name", "?"),
-                error=str(exc),
-            )
-
-    return upserted
-
-
-# ---------------------------------------------------------------------------
-# Rules evaluation and finding persistence
-# ---------------------------------------------------------------------------
-
-def _evaluate_and_write_findings(
-    db: Session,
-    job_id: uuid.UUID,
-    asset: Asset,
-    accounts: list[Account],
-    normalized: list[NormalizedAccount],
-) -> None:
-    """Evaluate classification rules for each account and persist findings.
-
-    ``normalized`` is the parallel list of NormalizedAccount objects from the
-    collector — used directly instead of re-reading ``acc.entitlements`` from
-    the ORM, which would return a stale cache after the bulk DELETE/re-insert
-    performed by ``_upsert_accounts``.
-    """
-    rules_db = db.query(ClassificationRule).filter(ClassificationRule.enabled.is_(True)).all()
-    rule_specs = [
-        RuleSpec(
-            id=str(r.id),
-            rule_key=r.rule_key,
-            name=r.name,
-            platform=r.platform.value if r.platform else None,
-            predicate=r.predicate,
-            classify_as=r.classify_as,
-            confidence=r.confidence,
-            risk_modifier=r.risk_modifier,
-            explanation_template=r.explanation_template,
-            priority=r.priority,
-            version=r.version,
-        )
-        for r in rules_db
-    ]
-    engine = RulesEngine(rule_specs)
-    now = datetime.now(UTC)
-
-    for acc, na in zip(accounts, normalized):
-        # Use the collector's NormalizedAccount directly — it carries the
-        # freshly collected entitlements without the stale-cache problem.
-        result: RuleEvaluationResult = engine.evaluate(na)
-
-        # Update the canonical account classification.
-        acc.privilege_classification = result.winning_classification
-        acc.privilege_confidence = result.winning_confidence
-        acc.risk_score = result.risk_score
-        db.flush()
-
-        # Determine the single winning match by highest severity then confidence.
-        # NOTE: result.winning_classification may be 'dormant_privileged' (an
-        # account-level upgrade) which never appears in result.matches, so we
-        # cannot compare match.classification against it directly.
-        winning_idx = -1
-        if result.matches:
-            winning_idx = max(
-                range(len(result.matches)),
-                key=lambda i: (
-                    PRIVILEGE_SEVERITY.get(result.matches[i].classification, 0),
-                    result.matches[i].confidence,
-                ),
-            )
-
-        # Write all matching findings; mark the winner.
-        for i, match in enumerate(result.matches):
-            rule_row = next((r for r in rules_db if r.rule_key == match.rule.rule_key), None)
-            if rule_row is None:
-                continue
-            finding = PrivilegeFinding(
-                job_id=job_id,
-                account_id=acc.id,
-                rule_id=rule_row.id,
-                rule_key=match.rule.rule_key,
-                rule_version=match.rule.version,
-                classification=match.classification,
-                confidence=match.confidence,
-                risk_score=match.risk_score,
-                is_winning=(i == winning_idx),
-                direct=match.direct,
-                inheritance_path=match.inheritance_path,
-                explanation=match.explanation,
-                matched_evidence=match.evidence,
-                evaluated_at=now,
-            )
-            db.add(finding)
-        db.flush()
-
-    # Notifications for newly discovered high-severity accounts.
-    new_privs = [
-        a for a in accounts
-        if a.privilege_classification in (
-            PrivilegeClass.full_admin,
-            PrivilegeClass.admin_equivalent,
-            PrivilegeClass.dormant_privileged,
-        )
-    ]
-    if new_privs:
-        db.add(
-            Notification(
-                kind="new_privileged_accounts",
-                severity="high",
-                title=f"{len(new_privs)} privileged account(s) found on {asset.hostname}",
-                body=f"Job {job_id}: accounts: {[a.account_name for a in new_privs[:10]]}",
-                context={"job_id": str(job_id), "asset_id": str(asset.id)},
-            )
-        )
-        db.flush()
-
-
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# Password-never-expires hygiene findings (always runs, no flag required)
-# ---------------------------------------------------------------------------
-
-def _generate_password_never_expires_findings(
-    db: Session,
-    asset: Asset,
-    accounts: list[Account],
-    normalized: list[NormalizedAccount],
-) -> int:
-    """Create PWPOL-019 / PWPOL-008 findings for any account with
-    password_never_expires=True that is currently enabled.
-
-    Runs unconditionally — no ``collect_password_policy`` flag needed.
-    Uses ``policy_id=None`` so no PasswordPolicy row is required.
-
-    Stale rows from the previous scan are deleted before writing new ones
-    so re-scanning stays idempotent.
-
-    Returns the count of new findings written.
-    """
-    from app.models.password_policy import AccountPolicyException, PasswordPolicyFinding
-    from app.models.enums import PolicyFindingReviewState, PolicyFindingSeverity
-
-    _PRIV_CLASSES = {
-        PrivilegeClass.full_admin,
-        PrivilegeClass.admin_equivalent,
-        PrivilegeClass.operator_high_impact,
-        PrivilegeClass.delegated_admin,
-        PrivilegeClass.privileged_service,
-        PrivilegeClass.dormant_privileged,
-    }
-    _NON_PRIV = {PrivilegeClass.non_privileged, PrivilegeClass.unknown_review_required, None}
-
-    # ── 1. Delete stale standalone exceptions + their findings ────────────────
-    stale_excs = (
-        db.query(AccountPolicyException)
-        .filter(
-            AccountPolicyException.asset_id == asset.id,
-            AccountPolicyException.exception_type == "password_never_expires",
-            AccountPolicyException.policy_id.is_(None),
-        )
-        .all()
-    )
-    for exc in stale_excs:
-        db.query(PasswordPolicyFinding).filter(
-            PasswordPolicyFinding.exception_id == exc.id
-        ).delete(synchronize_session=False)
-        db.delete(exc)
-    db.flush()
-
-    # ── 2. Create new exceptions + findings ───────────────────────────────────
-    now = datetime.now(UTC)
-    written = 0
-
-    for acc, na in zip(accounts, normalized):
-        if not na.password_never_expires:
-            continue
-        if acc.enabled_status != EnabledStatus.enabled:
-            continue
-
-        is_privileged = acc.privilege_classification not in _NON_PRIV
-
-        exc = AccountPolicyException(
-            asset_id=asset.id,
-            account_id=acc.id,
-            policy_id=None,
-            exception_type="password_never_expires",
-            description=(
-                f"Account '{acc.account_name}' has password_never_expires=True "
-                "(shadow max_days is 99999 or empty)."
-            ),
-            evidence={
-                "is_privileged": is_privileged,
-                "privilege_classification": (
-                    acc.privilege_classification.value
-                    if acc.privilege_classification else None
-                ),
-                "shadow_max_days_never_expires": True,
-                "source": "shadow_field5",
-            },
-            discovered_at=now,
-        )
-        db.add(exc)
-        db.flush()
-
-        rule_key = "PWPOL-019" if is_privileged else "PWPOL-008"
-        sev = PolicyFindingSeverity.high if is_privileged else PolicyFindingSeverity.medium
-        title = (
-            "Privileged account has password set to never expire"
-            if is_privileged
-            else "Account has password set to never expire"
-        )
-        description = (
-            f"Account '{acc.account_name}' has PASSWORD_NEVER_EXPIRES set "
-            "(shadow max_days is 99999 or empty). "
-            "Passwords that never expire remain valid indefinitely, increasing the exposure "
-            "window if the credential is compromised."
-            + (" This account has elevated privileges, increasing the risk." if is_privileged else "")
-        )
-
-        finding = PasswordPolicyFinding(
-            asset_id=asset.id,
-            account_id=acc.id,
-            policy_id=None,
-            exception_id=exc.id,
-            rule_key=rule_key,
-            severity=sev,
-            title=title,
-            description=description,
-            recommendation=(
-                "Remove the 'password never expires' override and enforce the host's "
-                "max password age with: chage -M 90 <username> (or edit /etc/shadow field 5). "
-                "For service accounts, consider a secrets manager or a group Managed Service "
-                "Account (gMSA) with auto-rotating credentials."
-            ),
-            affected_scope=f"Account: {acc.account_name}",
-            evidence={
-                "account_name": acc.account_name,
-                "is_privileged": is_privileged,
-                "shadow_max_days_never_expires": True,
-            },
-            is_exception_finding=True,
-            review_state=PolicyFindingReviewState.open,
-            discovered_at=now,
-        )
-        db.add(finding)
-        written += 1
-
-    db.flush()
-    log.info(
-        "scan.password_never_expires.findings",
-        asset_id=str(asset.id),
-        written=written,
-    )
-    return written
-
-
-# ---------------------------------------------------------------------------
-# Job completion rollup
-# ---------------------------------------------------------------------------
 
 def finalize_job(db: Session, job_id: uuid.UUID) -> None:
     job = db.query(DiscoveryJob).filter(DiscoveryJob.id == job_id).first()
@@ -911,7 +365,7 @@ def finalize_job(db: Session, job_id: uuid.UUID) -> None:
     statuses = [t.status for t in targets]
     if all(s == JobStatus.success for s in statuses):
         job.status = JobStatus.success
-    elif any(s == JobStatus.success for s in statuses):
+    elif any(s in (JobStatus.success, JobStatus.partial_success) for s in statuses):
         job.status = JobStatus.partial_success
     else:
         job.status = JobStatus.failed
@@ -919,7 +373,8 @@ def finalize_job(db: Session, job_id: uuid.UUID) -> None:
     job.totals = {
         "total": len(targets),
         "success": sum(1 for s in statuses if s == JobStatus.success),
-        "failed": sum(1 for s in statuses if s == JobStatus.failed),
+        "partial": sum(1 for s in statuses if s == JobStatus.partial_success),
+        "failed": sum(1 for s in statuses if s in (JobStatus.failed, JobStatus.cancelled, JobStatus.timed_out)),
     }
     db.flush()
 
@@ -942,6 +397,12 @@ def compute_delta(db: Session, baseline_job_id: uuid.UUID, current_job_id: uuid.
 
     baseline = get_findings(baseline_job_id)
     current = get_findings(current_job_id)
+    incomplete_assets = {
+        target.asset_id for target in db.query(DiscoveryJobTarget).filter(
+            DiscoveryJobTarget.job_id == current_job_id,
+            DiscoveryJobTarget.status != JobStatus.success,
+        ).all()
+    }
     all_account_ids = set(baseline) | set(current)
     NON_PRIV = {PrivilegeClass.non_privileged, PrivilegeClass.unknown_review_required}
 
@@ -951,6 +412,11 @@ def compute_delta(db: Session, baseline_job_id: uuid.UUID, current_job_id: uuid.
         c = current.get(aid)
         bc = b.classification if b else None
         cc = c.classification if c else None
+        acc_row = db.query(Account).filter(Account.id == aid).first()
+        if acc_row and acc_row.asset_id in incomplete_assets:
+            # Missing or weaker observations cannot demonstrate a revocation.
+            if cc is None or (bc is not None and PRIVILEGE_SEVERITY.get(cc, 0) < PRIVILEGE_SEVERITY.get(bc, 0)):
+                continue
 
         if bc in NON_PRIV and cc not in NON_PRIV:
             change = "new_privileged"
@@ -963,7 +429,6 @@ def compute_delta(db: Session, baseline_job_id: uuid.UUID, current_job_id: uuid.
         else:
             continue
 
-        acc_row = db.query(Account).filter(Account.id == aid).first()
         asset_row = db.query(Asset).filter(Asset.id == acc_row.asset_id).first() if acc_row else None
         deltas.append({
             "account_id": str(aid),

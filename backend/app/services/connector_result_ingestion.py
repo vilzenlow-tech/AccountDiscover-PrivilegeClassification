@@ -19,7 +19,6 @@ from app.models.enums import (
     Platform,
     PrincipalType,
     PRIVILEGE_SEVERITY,
-    PrivilegeClass,
 )
 from app.models.rule import ClassificationRule
 from app.models.finding import PrivilegeFinding
@@ -37,26 +36,43 @@ def ingest_connector_result(db: Session, result: ConnectorAgentResult) -> None:
         return
 
     for target in target_results:
-        if not isinstance(target, dict) or target.get("status") != "success":
+        if not isinstance(target, dict) or target.get("status") not in {"success", "partial_success"}:
             continue
         asset = _upsert_asset(db, target)
         normalized = [_normalized_account(a) for a in target.get("accounts") or [] if isinstance(a, dict)]
-        accounts = _upsert_accounts(db, asset, normalized)
-        _classify_accounts(db, result.job_id, accounts, normalized)
+        complete = target.get("coverage", {}).get("entitlements", "complete") == "complete"
+        accounts = _upsert_accounts(db, asset, normalized, replace_entitlements=complete,
+            observations=[a for a in target.get("accounts") or [] if isinstance(a, dict)],
+            partial=target.get("status") == "partial_success" or not complete)
+        if complete:
+            _classify_accounts(db, result.job_id, accounts, normalized)
+        from app.services.password_policy_ingestion import ingest_agent_policies
+        ingest_agent_policies(db, asset, accounts, target.get("password_policies") or [],
+                             result.job_id, partial=target.get("status") == "partial_success")
 
 
 def _upsert_asset(db: Session, target: dict) -> Asset:
     hostname = str(target.get("hostname") or target.get("ip_address") or "unknown").strip()
     platform = _enum(Platform, target.get("platform"), Platform.windows)
-    asset = (
-        db.query(Asset)
-        .filter(Asset.hostname == hostname, Asset.instance.is_(None))
-        .first()
-    )
+    asset_id = target.get("asset_id")
+    if asset_id:
+        try:
+            asset = db.get(Asset, uuid.UUID(str(asset_id)))
+        except (TypeError, ValueError):
+            raise ValueError("Agent result has an invalid asset_id") from None
+        if asset is None:
+            raise ValueError("Agent result references an unknown asset_id")
+        if asset.platform != platform:
+            raise ValueError("Agent result platform does not match its asset")
+    else:
+        asset = (
+            db.query(Asset)
+            .filter(Asset.hostname == hostname, Asset.instance.is_(None), Asset.platform == platform)
+            .first()
+        )
     if asset is None:
         asset = Asset(hostname=hostname, platform=platform, discovery_enabled=True)
         db.add(asset)
-    asset.platform = platform
     if target.get("ip_address"):
         asset.ip_address = str(target.get("ip_address"))
     asset.connection_type = "connector_agent"
@@ -73,6 +89,11 @@ def _normalized_account(data: dict) -> NormalizedAccount:
         enabled_status=_enum(EnabledStatus, data.get("enabled_status"), EnabledStatus.unknown),
         interactive_status=_enum(InteractiveStatus, data.get("interactive_status"), InteractiveStatus.unknown),
         last_login=_parse_datetime(data.get("last_login")),
+        password_last_changed=_parse_datetime(data.get("password_last_changed")),
+        password_expires_at=_parse_datetime(data.get("password_expires_at")),
+        account_expires_at=_parse_datetime(data.get("account_expires_at")),
+        platform_created_at=_parse_datetime(data.get("platform_created_at")),
+        never_logged_in=data.get("never_logged_in"),
         last_login_source=data.get("last_login_source"),
         is_shared=bool(data.get("is_shared") or False),
         password_never_expires=bool(data.get("password_never_expires") or False),
@@ -105,10 +126,11 @@ def _normalized_account(data: dict) -> NormalizedAccount:
     )
 
 
-def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccount]) -> list[Account]:
+def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccount], *,
+                     replace_entitlements: bool = True, observations=None, partial=False) -> list[Account]:
     rows: list[Account] = []
     now = datetime.now(UTC)
-    for na in normalized:
+    for index, na in enumerate(normalized):
         if not na.account_name:
             continue
         acc = (
@@ -123,6 +145,7 @@ def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccou
         if acc is None:
             acc = Account(asset_id=asset.id, platform=asset.platform, discovered_at=now)
             db.add(acc)
+        previous = {c.name: getattr(acc, c.name) for c in Account.__table__.columns} if partial else {}
         acc.platform = asset.platform
         acc.source_type = na.source_type
         acc.account_name = na.account_name
@@ -130,7 +153,11 @@ def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccou
         acc.auth_source = na.auth_source
         acc.enabled_status = na.enabled_status
         acc.interactive_status = na.interactive_status
-        acc.last_login = na.last_login
+        for field in ("password_last_changed", "password_expires_at", "account_expires_at", "platform_created_at", "never_logged_in"):
+            if getattr(na, field) is not None:
+                setattr(acc, field, getattr(na, field))
+        if na.last_login is not None:
+            acc.last_login = na.last_login
         acc.last_login_source = na.last_login_source
         acc.is_shared = na.is_shared
         acc.password_never_expires = na.password_never_expires
@@ -151,11 +178,22 @@ def _upsert_accounts(db: Session, asset: Asset, normalized: list[NormalizedAccou
             else None
         )
         acc.review_required_reason = na.win_review_required_reason
+        if partial:
+            observed = observations[index] if observations else {}
+            for field in ("principal_type", "enabled_status", "interactive_status", "last_login_source", "owner",
+                          "password_never_expires", "is_shared", "principal_source"):
+                if field not in observed or getattr(acc, field) in (None, "unknown"):
+                    if previous.get(field) is not None:
+                        setattr(acc, field, previous[field])
+            acc.evidence_summary = {**(previous.get("evidence_summary") or {}), **(na.evidence_summary or {})}
         acc.updated_at = now
         db.flush()
 
-        db.query(AccountEntitlement).filter(AccountEntitlement.account_id == acc.id).delete()
+        if replace_entitlements:
+            db.query(AccountEntitlement).filter(AccountEntitlement.account_id == acc.id).delete()
         for ent in na.entitlements:
+            if not replace_entitlements and db.query(AccountEntitlement).filter_by(account_id=acc.id, kind=ent.kind, name=ent.name, scope=ent.scope).first():
+                continue
             db.add(AccountEntitlement(
                 account_id=acc.id,
                 kind=ent.kind,

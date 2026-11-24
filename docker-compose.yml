@@ -36,8 +36,8 @@ services:
 
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file:
       - .env
     secrets:
@@ -50,14 +50,19 @@ services:
     # Backend is internal only — accessed through nginx on port 443.
     # Do NOT expose port 8000 to the host in production.
     # Uncomment ONLY for local development: ports: ["8000:8000"]
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${ADPCT_PROXY_IP:-172.30.250.2}"]
+    networks:
+      default:
+      tls_proxy:
+        aliases: [backend-proxy]
+        ipv4_address: ${ADPCT_PROXY_BACKEND_IP:-172.30.250.3}
     volumes:
       - ./backend:/app
 
   worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file:
       - .env
     secrets:
@@ -73,8 +78,8 @@ services:
 
   beat:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     env_file:
       - .env
     depends_on:
@@ -113,10 +118,23 @@ services:
     ports:
       - "80:80"       # HTTP → redirect to HTTPS
       - "443:443"     # HTTPS (TLS terminated here)
+    networks:
+      default:
+      tls_proxy:
+        ipv4_address: ${ADPCT_PROXY_IP:-172.30.250.2}
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/certs:/etc/nginx/certs:ro
     restart: unless-stopped
+
+networks:
+  default:
+  # Only nginx may supply trusted forwarding headers to the API on this network.
+  tls_proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ADPCT_PROXY_SUBNET:-172.30.250.0/29}
 
 volumes:
   pgdata:

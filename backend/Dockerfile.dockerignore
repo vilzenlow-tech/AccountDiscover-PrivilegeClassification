@@ -1,0 +1,20 @@
+# BuildKit uses this file for the root-context backend Dockerfile.
+**
+!backend/
+!backend/**
+!src/
+!src/discovery-core/
+!src/discovery-core/**
+backend/.venv/
+backend/node_modules/
+backend/vault_data/
+backend/.env*
+backend/*.db
+backend/*.sqlite*
+backend/celerybeat-schedule*
+backend/__pycache__/
+**/__pycache__/
+**/.pytest_cache/
+**/*.egg-info/
+**/build/
+**/dist/

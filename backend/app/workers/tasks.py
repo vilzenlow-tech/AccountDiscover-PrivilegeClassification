@@ -29,7 +29,7 @@ def run_target_task(self, job_target_id: str) -> dict:
                 job_targets = db.query(DJT).filter(DJT.job_id == target.job_id).all()
                 all_done = all(
                     t.status
-                    in (JobStatus.success, JobStatus.failed, JobStatus.cancelled, JobStatus.timed_out)
+                    in (JobStatus.success, JobStatus.partial_success, JobStatus.failed, JobStatus.cancelled, JobStatus.timed_out)
                     for t in job_targets
                 )
                 if all_done:

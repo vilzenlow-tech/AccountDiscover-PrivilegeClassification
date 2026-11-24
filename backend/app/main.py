@@ -20,6 +20,7 @@ from app.api.v1 import (
     users,
     connectors,
     connector_agents,
+    connector_discovery,
     credentials as credentials_api,
     dashboard,
     exceptions_api,
@@ -165,4 +166,5 @@ app.include_router(audit.router, prefix=PREFIX)
 app.include_router(assistant.router, prefix=PREFIX)
 app.include_router(tags.router, prefix=PREFIX)
 app.include_router(connector_agents.router, prefix=PREFIX)
+app.include_router(connector_discovery.router, prefix=PREFIX)
 app.include_router(password_policy.router, prefix=PREFIX)

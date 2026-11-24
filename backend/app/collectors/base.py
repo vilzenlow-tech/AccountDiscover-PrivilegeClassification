@@ -197,6 +197,8 @@ class CollectionResult:
     # Populated when the scan profile has collect_password_policy=True.
     # Empty list means either the flag was off or no policy was discoverable.
     password_policies: list[NormalizedPasswordPolicy] = field(default_factory=list)
+    # Partial observations may add evidence, but cannot revoke earlier grants.
+    entitlements_complete: bool = True
 
 
 class BaseCollector(abc.ABC):
