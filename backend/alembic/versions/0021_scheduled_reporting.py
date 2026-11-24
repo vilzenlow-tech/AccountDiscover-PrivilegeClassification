@@ -14,11 +14,33 @@ down_revision = "0020"
 branch_labels = None
 depends_on = None
 
+# A database migrated on the pre-merge lifecycle branch already holds every
+# object below under that branch's id 0016; app.cli.reconcile_alembic_revision
+# re-stamps it to 0013 so 0014-0017 can run, and this revision then skips what
+# exists. Offline (--sql) output cannot inspect, so it emits every statement.
+
+
+def _exists(probe) -> bool:
+    if op.get_context().as_sql:
+        return False
+    return probe(sa.inspect(op.get_bind()))
+
+
+def _create_index(name: str, table: str, columns: list[str]) -> None:
+    if not _exists(lambda insp: name in {index["name"] for index in insp.get_indexes(table)}):
+        op.create_index(name, table, columns)
+
+
+def _create_table(name: str, *elements) -> None:
+    if not _exists(lambda insp: insp.has_table(name)):
+        op.create_table(name, *elements)
+
 
 def upgrade() -> None:
-    op.execute("CREATE TYPE report_type_enum AS ENUM ('account_lifecycle')")
+    if not _exists(lambda insp: "report_type_enum" in {e["name"] for e in insp.get_enums()}):
+        op.execute("CREATE TYPE report_type_enum AS ENUM ('account_lifecycle')")
 
-    op.create_table(
+    _create_table(
         "report_schedules",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column("name", sa.String(128), nullable=False, unique=True),
@@ -50,12 +72,12 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
-    op.create_index("ix_report_schedules_enabled", "report_schedules", ["enabled"])
-    op.create_index(
+    _create_index("ix_report_schedules_enabled", "report_schedules", ["enabled"])
+    _create_index(
         "ix_report_schedules_next_run_at", "report_schedules", ["next_run_at"]
     )
 
-    op.create_table(
+    _create_table(
         "report_runs",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column(
@@ -95,9 +117,9 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
-    op.create_index("ix_report_runs_schedule_id", "report_runs", ["schedule_id"])
-    op.create_index("ix_report_runs_status", "report_runs", ["status"])
-    op.create_index(
+    _create_index("ix_report_runs_schedule_id", "report_runs", ["schedule_id"])
+    _create_index("ix_report_runs_status", "report_runs", ["status"])
+    _create_index(
         "ix_report_runs_delivery_recovery",
         "report_runs",
         ["status", "delivery_status", "delivery_started_at"],

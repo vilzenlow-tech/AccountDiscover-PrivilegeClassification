@@ -15,30 +15,65 @@ down_revision = "0018"
 branch_labels = None
 depends_on = None
 
+# A database migrated on the pre-merge lifecycle branch already holds every
+# object below under that branch's id 0014; app.cli.reconcile_alembic_revision
+# re-stamps it to 0013 so 0014-0017 can run, and this revision then skips what
+# exists. Offline (--sql) output cannot inspect, so it emits every statement.
+
+
+def _exists(probe) -> bool:
+    if op.get_context().as_sql:
+        return False
+    return probe(sa.inspect(op.get_bind()))
+
+
+def _create_enum(name: str, ddl: str) -> None:
+    if not _exists(lambda insp: name in {enum["name"] for enum in insp.get_enums()}):
+        op.execute(ddl)
+
+
+def _add_column(table: str, column: sa.Column) -> None:
+    if not _exists(lambda insp: column.name in {c["name"] for c in insp.get_columns(table)}):
+        op.add_column(table, column)
+
+
+def _create_index(name: str, table: str, columns: list[str]) -> None:
+    if not _exists(lambda insp: name in {index["name"] for index in insp.get_indexes(table)}):
+        op.create_index(name, table, columns)
+
+
+def _create_table(name: str, *elements) -> None:
+    if not _exists(lambda insp: insp.has_table(name)):
+        op.create_table(name, *elements)
+
 
 def upgrade() -> None:
-    op.execute(
+    _create_enum(
+        "lifecycle_event_type_enum",
         "CREATE TYPE lifecycle_event_type_enum AS ENUM "
-        "('baseline','created','disappeared','reappeared','renamed')"
+        "('baseline','created','disappeared','reappeared','renamed')",
     )
-    op.execute(
+    _create_enum(
+        "event_disposition_enum",
         "CREATE TYPE event_disposition_enum AS ENUM "
         "('pending','not_applicable','not_reviewed_backfill','auto_suppressed',"
-        "'expected_provisioned','unauthorized_revoked','false_positive_rename','accepted_risk')"
+        "'expected_provisioned','unauthorized_revoked','false_positive_rename','accepted_risk')",
     )
-    op.execute("CREATE TYPE event_risk_enum AS ENUM ('critical','high','medium','low')")
+    _create_enum(
+        "event_risk_enum", "CREATE TYPE event_risk_enum AS ENUM ('critical','high','medium','low')"
+    )
 
-    op.add_column("accounts_normalized", sa.Column("native_id", sa.String(255), nullable=True))
-    op.create_index("ix_accounts_normalized_native_id", "accounts_normalized", ["native_id"])
-    op.add_column(
+    _add_column("accounts_normalized", sa.Column("native_id", sa.String(255), nullable=True))
+    _create_index("ix_accounts_normalized_native_id", "accounts_normalized", ["native_id"])
+    _add_column(
         "accounts_normalized",
         sa.Column("lifecycle_state", sa.String(16), nullable=False, server_default="present"),
     )
-    op.create_index(
+    _create_index(
         "ix_accounts_normalized_lifecycle_state", "accounts_normalized", ["lifecycle_state"]
     )
 
-    op.create_table(
+    _create_table(
         "expected_account_rules",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column("name", sa.String(255), nullable=False),
@@ -58,9 +93,9 @@ def upgrade() -> None:
             "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
     )
-    op.create_index("ix_expected_account_rules_active", "expected_account_rules", ["active"])
+    _create_index("ix_expected_account_rules_active", "expected_account_rules", ["active"])
 
-    op.create_table(
+    _create_table(
         "account_lifecycle_events",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column(
@@ -190,14 +225,14 @@ def upgrade() -> None:
         "risk_at_event",
         "disposition",
     ):
-        op.create_index(f"ix_account_lifecycle_events_{col}", "account_lifecycle_events", [col])
-    op.create_index(
+        _create_index(f"ix_account_lifecycle_events_{col}", "account_lifecycle_events", [col])
+    _create_index(
         "ix_lifecycle_events_dashboard",
         "account_lifecycle_events",
         ["detected_at", "event_type", "is_privileged_at_event", "disposition"],
     )
 
-    op.create_table(
+    _create_table(
         "lifecycle_asset_states",
         sa.Column(
             "asset_id",
@@ -210,7 +245,7 @@ def upgrade() -> None:
             "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
     )
-    op.create_table(
+    _create_table(
         "lifecycle_account_states",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column(
@@ -255,10 +290,10 @@ def upgrade() -> None:
             "asset_id", "account_name", "auth_source", name="uq_lifecycle_account_state_key"
         ),
     )
-    op.create_index(
+    _create_index(
         "ix_lifecycle_account_states_asset_id", "lifecycle_account_states", ["asset_id"]
     )
-    op.create_table(
+    _create_table(
         "lifecycle_observations",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column(
@@ -302,8 +337,8 @@ def upgrade() -> None:
             "source_kind", "source_id", "asset_id", name="uq_lifecycle_observation_source"
         ),
     )
-    op.create_index("ix_lifecycle_observations_eligible", "lifecycle_observations", ["eligible"])
-    op.create_index(
+    _create_index("ix_lifecycle_observations_eligible", "lifecycle_observations", ["eligible"])
+    _create_index(
         "ix_lifecycle_observation_coverage",
         "lifecycle_observations",
         ["asset_id", "eligible", "observed_at"],
