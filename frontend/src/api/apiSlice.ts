@@ -16,6 +16,7 @@ import type {
   ConnectorAgentCreateRequest,
   ConnectorAgentHeartbeat,
   ConnectorAgentJob,
+  ConnectorAgentJobDispatchRequest,
   ConnectorAgentLog,
   ConnectorAgentSettings,
   ConnectorAgentUpdateRequest,
@@ -393,6 +394,10 @@ export const api = createApi({
       query: (id) => ({ url: `/connector-agents/${id}/jobs`, params: { limit: 50 } }),
       providesTags: ['Connectors'],
     }),
+    dispatchAgentJob: build.mutation<ConnectorAgentJob, { id: string; body: ConnectorAgentJobDispatchRequest }>({
+      query: ({ id, body }) => ({ url: `/connector-agents/${id}/jobs`, method: 'POST', body }),
+      invalidatesTags: ['Connectors'],
+    }),
     getAgentHeartbeats: build.query<ConnectorAgentHeartbeat[], string>({
       query: (id) => ({ url: `/connector-agents/${id}/heartbeats`, params: { limit: 50 } }),
     }),
@@ -507,6 +512,7 @@ export const {
   useUpdateAgentSettingsMutation,
   useRotateAgentTokenMutation,
   useGetAgentJobsQuery,
+  useDispatchAgentJobMutation,
   useGetAgentHeartbeatsQuery,
   useGetAgentLogsQuery,
   useCreateEnrollmentTokenMutation,

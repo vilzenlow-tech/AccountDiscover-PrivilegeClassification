@@ -14,8 +14,8 @@ const SCAN_TYPE_LABEL = Object.fromEntries(SCAN_TYPE_OPTIONS.map((o) => [o.value
 export function scanProgress(job: ScanJob): number {
   const t = job.totals ?? {}
   const total = Number(t.total ?? 0)
-  if (!total) return job.status === 'success' || job.status === 'failed' ? 100 : 0
-  const done = Number(t.success ?? 0) + Number(t.failed ?? 0) + Number(t.skipped ?? 0)
+  if (!total) return ['success', 'partial_success', 'failed'].includes(job.status) ? 100 : 0
+  const done = Number(t.success ?? 0) + Number(t.partial ?? 0) + Number(t.failed ?? 0) + Number(t.skipped ?? 0)
   return Math.min(100, Math.round((done / total) * 100))
 }
 
@@ -60,7 +60,7 @@ export default function ScansList() {
     },
     { key: 'results', header: 'Results', render: (j) => {
       const t = j.totals ?? {}
-      return <span className="tabular-nums text-xs"><span className="text-emerald-700">{Number(t.success ?? 0)} ok</span> <span className="text-red-700">{Number(t.failed ?? 0)} failed</span> <span className="text-amber-700">{Number(t.skipped ?? 0)} skipped</span></span>
+      return <span className="tabular-nums text-xs"><span className="text-emerald-700">{Number(t.success ?? 0)} ok</span> <span className="text-amber-700">{Number(t.partial ?? 0)} partial</span> <span className="text-red-700">{Number(t.failed ?? 0)} failed</span> <span className="text-amber-700">{Number(t.skipped ?? 0)} skipped</span></span>
     } },
     { key: 'created', header: 'Created', render: (j) => <div className="text-xs text-slate-500"><div className="whitespace-nowrap">{fmt(j.created_at)}</div><div>{j.triggered_by ?? j.triggered_kind}</div></div> },
   ]

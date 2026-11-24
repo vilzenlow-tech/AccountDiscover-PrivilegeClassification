@@ -493,6 +493,8 @@ export interface ConnectorAgentJob {
   started_at: string | null
 }
 
+export type ConnectorAgentJobDispatchRequest = import('./agentScanTypes').AgentScanDispatch
+
 export interface ConnectorAgentHeartbeat {
   id: string
   received_at: string
