@@ -10,7 +10,8 @@ from sqlalchemy.orm import sessionmaker
 import app.models  # noqa: F401
 from app.db import Base
 from app.models.asset import Asset
-from app.models.enums import Platform, ScanMode
+from app.models.audit import AuditLog
+from app.models.enums import JobStatus, Platform, ScanMode
 from app.models.job import DiscoveryJob, ScanProfile, ScheduledScan
 from app.services import scheduler
 
@@ -186,3 +187,55 @@ def test_second_claim_with_same_now_is_a_no_op(db, due_schedule, celery_spy):
     assert second is None
     assert job_count(db) == 1
     assert celery_spy.calls == []  # the claim never dispatches; process_due_schedules does
+
+
+def test_broker_failure_marks_job_failed_and_does_not_refire(
+    db, due_schedule, celery_spy, monkeypatch
+):
+    from app.workers import tasks
+
+    attempts = []
+
+    def broker_down(job_id):
+        attempts.append(job_id)
+        raise ConnectionError("broker unreachable: secret-host")
+
+    monkeypatch.setattr(tasks.dispatch_job_task, "delay", broker_down)
+
+    scheduler.process_due_schedules()
+    scheduler.process_due_schedules()
+
+    db.rollback()
+    db.expire_all()
+    jobs = list(db.scalars(select(DiscoveryJob)))
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert attempts == [str(job.id)]
+    assert job.status == JobStatus.failed
+    assert job.finished_at is not None
+    assert "Scheduled dispatch failed: ConnectionError" in job.notes
+    assert "secret-host" not in job.notes
+    assert f"Scheduled scan: {due_schedule.name}" in job.notes
+    audits = list(
+        db.scalars(select(AuditLog).where(AuditLog.action == "scan.schedule.dispatch_failed"))
+    )
+    assert len(audits) == 1
+    assert audits[0].subject_type == "scan_job"
+    assert audits[0].subject_id == str(job.id)
+    assert _aware(refreshed(db, due_schedule).next_run_at) > datetime.now(UTC)
+
+
+def test_dispatch_runs_only_after_the_claim_commits(db, due_schedule, celery_spy, monkeypatch):
+    from app.workers import tasks
+
+    seen = []
+
+    def observe(job_id):
+        with scheduler.SessionLocal() as other:
+            seen.append(other.get(DiscoveryJob, __import__("uuid").UUID(job_id)) is not None)
+
+    monkeypatch.setattr(tasks.dispatch_job_task, "delay", observe)
+
+    scheduler.process_due_schedules()
+
+    assert seen == [True]

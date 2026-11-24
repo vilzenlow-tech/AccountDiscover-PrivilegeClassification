@@ -91,16 +91,65 @@ def _claim_and_create_scan_job(schedule_id: uuid.UUID, now: datetime) -> uuid.UU
         except Exception as exc:
             db.rollback()
             log.warning(
-                "scan.schedule_dispatch_failed",
+                "scan.schedule_claim_failed",
                 schedule_id=str(schedule_id),
                 error_type=type(exc).__name__,
+                exc_info=True,
             )
             return None
 
 
-def process_due_schedules() -> None:
+def _dispatch_claimed_job(job_id: uuid.UUID) -> None:
+    """Hand a committed scheduled job to Celery; mark it failed if the broker refuses.
+
+    Runs after the claim transaction has committed. The schedule has already
+    advanced, so a broker error must not leave a pending job nobody will run.
+    """
+    from app.models.enums import JobStatus
+    from app.models.job import DiscoveryJob
+    from app.services.audit import log_action
     from app.workers.tasks import dispatch_job_task
 
+    try:
+        dispatch_job_task.delay(str(job_id))
+        return
+    except Exception as exc:
+        error_type = type(exc).__name__
+        log.error(
+            "scan.schedule_broker_failed",
+            job_id=str(job_id),
+            error_type=error_type,
+            exc_info=True,
+        )
+
+    with SessionLocal() as db:
+        try:
+            job = db.get(DiscoveryJob, job_id)
+            if job is None:
+                db.rollback()
+                return
+            job.status = JobStatus.failed
+            job.finished_at = datetime.now(UTC)
+            message = f"Scheduled dispatch failed: {error_type}"
+            job.notes = f"{job.notes}\n{message}" if job.notes else message
+            log_action(
+                db,
+                "scan.schedule.dispatch_failed",
+                subject_type="scan_job",
+                subject_id=str(job_id),
+            )
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            log.error(
+                "scan.schedule_dispatch_mark_failed",
+                job_id=str(job_id),
+                error_type=type(exc).__name__,
+                exc_info=True,
+            )
+
+
+def process_due_schedules() -> None:
     now = datetime.now(UTC)
     with SessionLocal() as db:
         candidate_ids = list(
@@ -119,7 +168,7 @@ def process_due_schedules() -> None:
     for schedule_id in candidate_ids:
         job_id = _claim_and_create_scan_job(schedule_id, now)
         if job_id is not None:
-            dispatch_job_task.delay(str(job_id))
+            _dispatch_claimed_job(job_id)
 
 
 def recompute_activity_statuses() -> None:
