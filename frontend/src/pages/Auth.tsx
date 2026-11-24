@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, TextInput } from 'flowbite-react'
+import { TextInput, cx } from '../components/ui'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { changePassword, fetchMe, login, loginWithPasskey, logout, selectAuth } from '../store/authSlice'
 import { authenticationRequest, passkeySupported, type AuthenticationPolicy } from '../api/authentication'
@@ -40,7 +40,7 @@ export function LoginPage() {
       {policyError ? <div role="alert" className="space-y-3 text-sm text-red-800"><p>{policyError}</p><Button onClick={loadPolicy}>Retry</Button></div> : null}
       {policy ? <form onSubmit={submit} className="space-y-4">
         <label className="block text-sm font-medium text-slate-700">Email
-          <TextInput name="email" type="email" autoComplete="username webauthn" value={email} onChange={(event) => setEmail(event.target.value)} required />
+          <TextInput className="mt-1.5" name="email" type="email" autoComplete="username webauthn" value={email} onChange={(event) => setEmail(event.target.value)} required />
         </label>
         {policy.method !== 'password' && !enroll ? <>
           <p className="text-sm text-slate-600">{policy.method === 'passkey' ? 'Your administrator requires a passkey to access the application.' : 'Use a passkey or your password to sign in.'}</p>
@@ -52,7 +52,7 @@ export function LoginPage() {
         {policy.method !== 'passkey' || enroll ? <>
           {enroll ? <p className="text-sm text-slate-600">Use your account password to register your first passkey. This grants access only to setup.</p> : null}
           <label className="block text-sm font-medium text-slate-700">Password
-            <TextInput name="password" type="password" autoComplete="current-password" required />
+            <TextInput className="mt-1.5" name="password" type="password" autoComplete="current-password" required />
           </label>
           <Button type="submit" color="dark" className="w-full" disabled={busy}>{busy ? 'Signing in…' : enroll ? 'Continue to passkey setup' : 'Sign in with password'}</Button>
         </> : null}
@@ -117,5 +117,16 @@ function AuthCard({ title, subtitle, children }: { title: string; subtitle: stri
         {children}
       </div>
     </div>
+  )
+}
+
+// The console's own button styles; flowbite-react's Button rendered without styles here.
+function Button({ color, className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { color?: 'dark' }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={cx('btn h-10 justify-center disabled:cursor-not-allowed disabled:opacity-50', color === 'dark' ? 'btn-primary' : 'btn-secondary', className)}
+    />
   )
 }
