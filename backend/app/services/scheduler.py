@@ -36,40 +36,90 @@ def next_run_for(cron_expr: str, *, previous: datetime | None = None) -> datetim
     return _next_run(cron_expr, previous=previous)
 
 
+def _due_scan_schedule_claim_statement(schedule_id: uuid.UUID, now: datetime):
+    """Recheck and claim exactly one still-due scan schedule without waiting."""
+    return (
+        select(ScheduledScan)
+        .where(
+            ScheduledScan.id == schedule_id,
+            ScheduledScan.enabled.is_(True),
+            ScheduledScan.next_run_at.is_not(None),
+            ScheduledScan.next_run_at <= now,
+        )
+        .with_for_update(skip_locked=True)
+    )
+
+
+def _claim_and_create_scan_job(schedule_id: uuid.UUID, now: datetime) -> uuid.UUID | None:
+    """Claim one due schedule, advance it and create its job in one transaction.
+
+    Returns the new job id, or None when the schedule was already claimed by
+    another process, is no longer due, needs approval, or has nothing to scan.
+    """
+    with SessionLocal() as db:
+        try:
+            schedule = db.execute(
+                _due_scan_schedule_claim_statement(schedule_id, now)
+            ).scalar_one_or_none()
+            if schedule is None:
+                db.rollback()
+                return None
+
+            # previous=now (not the old next_run_at) so an overdue schedule fires once.
+            schedule.last_run_at = now
+            schedule.next_run_at = _next_run(schedule.cron, previous=now)
+            if schedule.requires_approval:
+                db.commit()
+                return None
+
+            asset_ids = eligible_asset_ids_for_schedule(db, schedule)
+            if not asset_ids:
+                db.commit()
+                return None
+
+            job = create_job(
+                db,
+                asset_ids=list(asset_ids),
+                profile_id=schedule.profile_id,
+                triggered_by="scheduler",
+                triggered_kind="scheduled",
+                note=f"Scheduled scan: {schedule.name}",
+            )
+            job_id = job.id
+            db.commit()
+            return job_id
+        except Exception as exc:
+            db.rollback()
+            log.warning(
+                "scan.schedule_dispatch_failed",
+                schedule_id=str(schedule_id),
+                error_type=type(exc).__name__,
+            )
+            return None
+
+
 def process_due_schedules() -> None:
     from app.workers.tasks import dispatch_job_task
 
     now = datetime.now(UTC)
     with SessionLocal() as db:
-        due = (
-            db.query(ScheduledScan)
-            .filter(ScheduledScan.enabled.is_(True), ScheduledScan.next_run_at.is_not(None), ScheduledScan.next_run_at <= now)
-            .order_by(ScheduledScan.next_run_at.asc())
-            .all()
-        )
-
-        for schedule in due:
-            if schedule.requires_approval:
-                schedule.last_run_at = now
-                schedule.next_run_at = _next_run(schedule.cron, previous=schedule.next_run_at)
-                continue
-
-            asset_ids = eligible_asset_ids_for_schedule(db, schedule)
-
-            if asset_ids:
-                job = create_job(
-                    db,
-                    asset_ids=list(asset_ids),
-                    profile_id=schedule.profile_id,
-                    triggered_by="scheduler",
-                    triggered_kind="scheduled",
-                    note=f"Scheduled scan: {schedule.name}",
+        candidate_ids = list(
+            db.scalars(
+                select(ScheduledScan.id)
+                .where(
+                    ScheduledScan.enabled.is_(True),
+                    ScheduledScan.next_run_at.is_not(None),
+                    ScheduledScan.next_run_at <= now,
                 )
-                db.commit()
-                dispatch_job_task.delay(str(job.id))
-            schedule.last_run_at = now
-            schedule.next_run_at = _next_run(schedule.cron, previous=schedule.next_run_at)
-        db.commit()
+                .order_by(ScheduledScan.next_run_at.asc(), ScheduledScan.id)
+            )
+        )
+        db.rollback()
+
+    for schedule_id in candidate_ids:
+        job_id = _claim_and_create_scan_job(schedule_id, now)
+        if job_id is not None:
+            dispatch_job_task.delay(str(job_id))
 
 
 def recompute_activity_statuses() -> None:
