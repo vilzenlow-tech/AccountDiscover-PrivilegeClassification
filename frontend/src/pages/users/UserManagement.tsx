@@ -48,9 +48,9 @@ export default function UserManagement() {
       header: 'Actions',
       render: (u) => (
         <div className="flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
-          <button className="text-xs font-semibold text-blue-700 hover:underline" onClick={() => setEditForm({ id: u.id, body: { username: u.username, display_name: u.display_name, email: u.email, role: u.roles[0] ?? '', must_change_password: u.must_change_password } })}>Edit</button>
-          <button className="text-xs font-semibold text-slate-600 hover:underline" onClick={() => setResetForm({ id: u.id, password: '' })}>Reset password</button>
-          <button className="text-xs font-semibold text-red-600 hover:underline" onClick={() => updateStatus({ id: u.id, is_active: u.status === 'disabled' })}>{u.status === 'disabled' ? 'Enable' : 'Disable'}</button>
+          <button className="text-xs font-medium text-blue-700 hover:underline" onClick={() => setEditForm({ id: u.id, body: { username: u.username, display_name: u.display_name, email: u.email, role: u.roles[0] ?? '', must_change_password: u.must_change_password } })}>Edit</button>
+          <button className="text-xs font-medium text-slate-600 hover:underline" onClick={() => setResetForm({ id: u.id, password: '' })}>Reset password</button>
+          <button className="text-xs font-medium text-red-600 hover:underline" onClick={() => updateStatus({ id: u.id, is_active: u.status === 'disabled' })}>{u.status === 'disabled' ? 'Enable' : 'Disable'}</button>
         </div>
       ),
     },
@@ -75,7 +75,7 @@ export default function UserManagement() {
 
   if (!allowed) {
     return (
-      <PageFrame eyebrow="Administration" title="User Management" subtitle="Admin-only identity administration.">
+      <PageFrame eyebrow="Administration" title="User management" subtitle="Admin-only identity administration.">
         <InlineAlert tone="red">Access denied. User management requires the `user:manage` permission.</InlineAlert>
       </PageFrame>
     )
@@ -84,7 +84,7 @@ export default function UserManagement() {
   return (
     <PageFrame
       eyebrow="Administration"
-      title="User Management"
+      title="User management"
       subtitle="Create users, assign roles, deactivate accounts, and reset passwords."
       actions={<ActionButton variant="primary" onClick={() => setShowCreate((value) => !value)}>{showCreate ? 'Close' : 'Add user'}</ActionButton>}
     >

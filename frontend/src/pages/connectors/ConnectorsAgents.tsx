@@ -325,12 +325,12 @@ export default function ConnectorsAgents() {
   return (
     <PageFrame
       eyebrow="Collection infrastructure"
-      title="Connectors / Agents"
+      title="Connectors and agents"
       subtitle="Collection paths and remote agents used to reach segmented estates. Status is backend-driven."
     >
       <div className="flex flex-wrap gap-2">
         {(['connectors', 'agents', 'credentials'] as Tab[]).map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-semibold capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t}</button>
+          <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-medium capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t}</button>
         ))}
       </div>
       {message ? <InlineAlert tone="green">{message}</InlineAlert> : null}
@@ -361,7 +361,7 @@ export default function ConnectorsAgents() {
             )}
             <DataPanel title="Connectors" detail={`${connectorsQ.data?.total ?? 0} connector(s)`}>
               <div className="border-b border-slate-200 bg-slate-50/70 p-3">
-                <TextInput value={connectorSearch} onChange={(e) => setConnectorSearch(e.target.value)} placeholder="Search connectors by name, kind, port, or credential…" />
+                <TextInput value={connectorSearch} onChange={(e) => setConnectorSearch(e.target.value)} placeholder="Search connectors" />
                 <div className="mt-2 text-xs text-slate-500">{connectorRows.length} visible · actions open in a fixed side drawer</div>
               </div>
               <DataTable columns={connectorCols} rows={connectorRows} getRowKey={(c) => c.id} empty="No connectors match this search." minWidth={820} />
@@ -373,7 +373,7 @@ export default function ConnectorsAgents() {
       {linkConnector && (
         <SideDrawer title="Link credential" subtitle={linkConnector.name} onClose={() => setLinkId(null)}>
           <Field label="Search credentials" hint="Search by name, username, vault reference, or auth method.">
-            <TextInput value={credentialSearch} onChange={(e) => setCredentialSearch(e.target.value)} placeholder="Find credential…" autoFocus />
+            <TextInput value={credentialSearch} onChange={(e) => setCredentialSearch(e.target.value)} placeholder="Find credential" autoFocus />
           </Field>
           <div className="mt-4 max-h-[42vh] overflow-y-auto rounded-lg border border-slate-200">
             <button type="button" onClick={() => setLinkCredId('')} className={cx('flex w-full items-center justify-between border-b border-slate-100 px-3 py-2 text-left text-sm', !linkCredId && 'bg-blue-50 text-blue-700')}>
@@ -397,7 +397,7 @@ export default function ConnectorsAgents() {
       {testConnector && (
         <SideDrawer title="Test connection" subtitle={testConnector.name} onClose={() => { setTestId(null); testState.reset() }}>
           <Field label="Search target assets" hint={testAssets.length ? 'Showing assets linked to this connector.' : 'No assets are linked to this connector, so all assets are available.'}>
-            <TextInput value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)} placeholder="Find asset by host, IP, platform, owner…" autoFocus />
+            <TextInput value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)} placeholder="Find asset" autoFocus />
           </Field>
           <div className="mt-4 max-h-[42vh] overflow-y-auto rounded-lg border border-slate-200">
             {assetMatches.map((a) => (
@@ -548,10 +548,10 @@ function SideDrawer({ title, subtitle, onClose, children }: { title: string; sub
         <div className="border-b border-slate-200 px-5 py-4">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-blue-700">{title}</div>
-              <h2 className="mt-1 text-lg font-semibold text-slate-950">{subtitle}</h2>
+              <div className="text-[13px] text-slate-500">{title}</div>
+              <h2 className="mt-1 text-lg font-medium text-slate-950">{subtitle}</h2>
             </div>
-            <button className="rounded-md px-2 py-1 text-sm font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900" onClick={onClose}>Close</button>
+            <button className="rounded-md px-2 py-1 text-sm font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900" onClick={onClose}>Close</button>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto p-5">{children}</div>

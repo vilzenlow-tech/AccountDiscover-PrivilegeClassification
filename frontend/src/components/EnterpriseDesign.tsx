@@ -6,13 +6,27 @@ export type NavGroup = { label: string; items: Array<{ to: string; label: string
 export type DataRow = Record<string, string | number | boolean | null | undefined>
 export type Tone = 'slate' | 'blue' | 'green' | 'amber' | 'red' | 'purple'
 
-const toneClasses: Record<Tone, string> = {
-  slate: 'bg-slate-100 text-slate-700 ring-slate-200',
-  blue: 'bg-blue-50 text-blue-700 ring-blue-200',
-  green: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  amber: 'bg-amber-50 text-amber-800 ring-amber-200',
-  red: 'bg-red-50 text-red-700 ring-red-200',
-  purple: 'bg-violet-50 text-violet-700 ring-violet-200',
+// Status color lives in a small dot; the badge itself stays neutral.
+const toneDot: Record<Tone, string | null> = {
+  slate: null,
+  purple: null,
+  blue: 'bg-blue-700',
+  green: 'bg-emerald-600',
+  amber: 'bg-amber-500',
+  red: 'bg-red-600',
+}
+
+const alertTone: Record<Tone, string> = {
+  slate: 'bg-slate-50 text-slate-800 ring-slate-200',
+  purple: 'bg-slate-50 text-slate-800 ring-slate-200',
+  blue: 'bg-blue-50 text-blue-900 ring-blue-100',
+  green: 'bg-emerald-50 text-emerald-900 ring-emerald-100',
+  amber: 'bg-amber-50 text-amber-900 ring-amber-100',
+  red: 'bg-red-50 text-red-800 ring-red-100',
+}
+
+function asTone(tone: Tone | string): Tone {
+  return tone in toneDot ? tone as Tone : 'slate'
 }
 
 export function EnterpriseShell({
@@ -30,66 +44,51 @@ export function EnterpriseShell({
   const current = navGroups.flatMap((group) => group.items).find((item) => item.to === location.pathname)
 
   return (
-    <div className="min-h-screen bg-[#eef2f6] text-slate-950">
-      <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[272px_minmax(0,1fr)]">
-        <aside className="hidden border-r border-slate-800 bg-slate-950 text-slate-200 lg:flex lg:flex-col">
-          <div className="border-b border-slate-800 px-5 py-5">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-md bg-blue-600 text-sm font-bold text-white shadow-sm shadow-blue-950/30">AD</div>
-              <div>
-                <div className="text-sm font-semibold text-white">Account Discovery</div>
-                <div className="text-xs text-slate-500">Identity control console</div>
-              </div>
-            </div>
-          </div>
-          <nav className="flex-1 overflow-y-auto px-3 py-4">
+    <div className="min-h-screen bg-[var(--page)] text-slate-950">
+      <div className="grid min-h-screen grid-cols-1 lg:grid-cols-[256px_minmax(0,1fr)]">
+        <aside className="hidden bg-slate-950 text-slate-300 lg:flex lg:flex-col">
+          <div className="px-5 py-5 text-[15px] font-medium text-white">Account Discovery</div>
+          <nav className="flex-1 overflow-y-auto px-3 pb-4">
             {navGroups.map((group) => (
-              <div key={group.label} className="mb-5">
-                <div className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500">{group.label}</div>
-                <div className="space-y-1">
+              <div key={group.label} className="mt-6 first:mt-2">
+                <div className="px-3 pb-2 text-xs text-slate-500">{group.label}</div>
+                <div className="space-y-0.5">
                   {group.items.map((item) => (
                     <NavLink
                       key={item.to}
                       to={item.to}
                       end={item.to === '/'}
                       className={({ isActive }) =>
-                        `flex items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium transition ${
-                          isActive ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                        `flex h-9 items-center rounded-lg px-3 text-sm transition-colors ${
+                          isActive ? 'bg-white/[0.08] text-white' : 'text-slate-400 hover:bg-white/[0.04] hover:text-white'
                         }`
                       }
                     >
-                      <span>{item.label}</span>
-                      {item.label.includes('Audit') || item.label.includes('Findings') ? <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> : null}
+                      {item.label}
                     </NavLink>
                   ))}
                 </div>
               </div>
             ))}
           </nav>
-          <div className="border-t border-slate-800 p-4">
-            <div className="rounded-md bg-slate-900 p-3">
-              <div className="text-[11px] uppercase tracking-wide text-slate-500">Signed in</div>
-              <div className="mt-1 truncate text-xs font-medium text-slate-200">{userEmail ?? 'Operator'}</div>
-              <button className="mt-3 text-xs font-medium text-slate-400 transition hover:text-white" onClick={onLogout}>Sign out</button>
-            </div>
+          <div className="border-t border-white/[0.08] px-5 py-4">
+            <div className="truncate text-xs text-slate-300">{userEmail ?? 'Operator'}</div>
+            <button className="mt-2 text-xs text-slate-500 transition-colors hover:text-white" onClick={onLogout}>Sign out</button>
           </div>
         </aside>
 
         <div className="min-w-0">
           <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-            <div className="flex h-14 items-center justify-between gap-4 px-4 lg:px-6">
-              <div>
-                <div className="text-xs font-medium text-slate-500">ITAC / {current?.label ?? 'Workspace'}</div>
-                <div className="text-sm font-semibold text-slate-950">Identity and access control operations</div>
-              </div>
-              <div className="hidden items-center gap-2 md:flex">
+            <div className="flex h-14 items-center justify-between gap-4 px-4 lg:px-8">
+              <div className="text-sm font-medium text-slate-950">{current?.label ?? 'Workspace'}</div>
+              <div className="hidden items-center gap-4 md:flex">
                 <HealthPill label="API" tone="green" />
                 <HealthPill label="MongoDB" tone="green" />
                 <HealthPill label="Redis" tone="green" />
               </div>
             </div>
           </header>
-          <main className="min-w-0 px-4 py-5 lg:px-6">{children}</main>
+          <main className="mx-auto min-w-0 max-w-[1600px] px-4 py-6 lg:px-8">{children}</main>
         </div>
       </div>
     </div>
@@ -110,11 +109,11 @@ export function PageFrame({
   children: React.ReactNode
 }) {
   return (
-    <section className="space-y-5">
-      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-end">
-        <div>
-          <div className="text-xs font-semibold uppercase tracking-[0.18em] text-blue-700">{eyebrow}</div>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-950 lg:text-3xl">{title}</h1>
+    <section className="space-y-6">
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+        <div className="min-w-0">
+          <div className="text-[13px] text-slate-500">{eyebrow}</div>
+          <h1 className="mt-1 text-[1.75rem] font-medium leading-tight text-slate-950">{title}</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">{subtitle}</p>
         </div>
         {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
@@ -126,10 +125,10 @@ export function PageFrame({
 
 export function DataPanel({ title, detail, children }: { title: string; detail?: string; children: React.ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-200 bg-slate-50/80 px-4 py-3">
-        <h2 className="text-sm font-semibold text-slate-950">{title}</h2>
-        {detail ? <p className="mt-1 text-xs text-slate-500">{detail}</p> : null}
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+      <div className="border-b border-slate-200 px-4 py-3">
+        <h2 className="text-sm font-medium text-slate-950">{title}</h2>
+        {detail ? <p className="mt-0.5 text-[13px] text-slate-500">{detail}</p> : null}
       </div>
       {children}
     </section>
@@ -137,17 +136,18 @@ export function DataPanel({ title, detail, children }: { title: string; detail?:
 }
 
 export function MetricTile({ label, value, detail, tone = 'slate' }: { label: string; value: string | number; detail: string; tone?: Tone }) {
-  const valueTone = { slate: 'text-slate-950', blue: 'text-blue-700', green: 'text-emerald-700', amber: 'text-amber-700', red: 'text-red-700', purple: 'text-violet-700' }[tone]
+  // Severity shows as a dot before the label; the figure itself stays neutral.
+  const dot = tone === 'red' || tone === 'amber' ? toneDot[tone] : null
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</div>
-          <div className={`mt-3 text-2xl font-semibold tracking-tight ${valueTone}`}>{value}</div>
-        </div>
-        <span className={`h-2.5 w-2.5 rounded-full ring-4 ${toneClasses[tone]}`} />
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+      <div className="flex items-center gap-2 text-[13px] text-slate-600">
+        {dot ? <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} /> : null}
+        <span className="truncate">{label}</span>
       </div>
-      <div className="mt-3 text-xs leading-5 text-slate-500">{detail}</div>
+      <div className="mt-3 text-[1.75rem] font-medium leading-none tabular-nums text-slate-950">
+        {typeof value === 'number' ? value.toLocaleString('en-US') : value}
+      </div>
+      <div className="mt-3 text-xs leading-4 text-slate-500">{detail}</div>
     </div>
   )
 }
@@ -157,7 +157,13 @@ export function StatusBadge({ value }: { value: string }) {
 }
 
 export function Badge({ tone = 'slate', children }: { tone?: Tone | string; children: React.ReactNode }) {
-  return <span className={`inline-flex whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold ring-1 ${toneClasses[(tone as Tone) in toneClasses ? tone as Tone : 'slate']}`}>{children}</span>
+  const dot = toneDot[asTone(tone)]
+  return (
+    <span className="inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md bg-slate-100 px-2 text-xs font-medium text-slate-700">
+      {dot ? <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} /> : null}
+      {children}
+    </span>
+  )
 }
 
 export function ActionButton({
@@ -174,13 +180,18 @@ export function ActionButton({
   type?: 'button' | 'submit'
 }) {
   const classes = {
-    primary: 'border-blue-700 bg-blue-700 text-white hover:bg-blue-800',
-    secondary: 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50',
-    destructive: 'border-red-700 bg-red-700 text-white hover:bg-red-800',
-    ghost: 'border-transparent bg-transparent text-slate-600 hover:bg-slate-100',
+    primary: 'border-blue-700 bg-blue-700 text-white hover:border-blue-800 hover:bg-blue-800',
+    secondary: 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100',
+    destructive: 'border-red-600 bg-red-600 text-white hover:border-red-700 hover:bg-red-700',
+    ghost: 'border-transparent bg-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900',
   }[variant]
   return (
-    <button type={type} disabled={disabled} onClick={onClick} className={`inline-flex h-9 items-center justify-center rounded-md border px-3 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${classes}`}>
+    <button
+      type={type}
+      disabled={disabled}
+      onClick={onClick}
+      className={`inline-flex h-9 items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium transition-[color,background-color,border-color,transform] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 ${classes}`}
+    >
       {children}
     </button>
   )
@@ -198,10 +209,10 @@ export function EnterpriseTable({ title, rows, searchable = true, empty = 'No re
   return (
     <DataPanel title={title} detail={`${filteredRows.length} of ${rows.length} records`}>
       {searchable ? (
-        <div className="flex flex-col gap-2 border-b border-slate-200 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="border-b border-slate-200 p-3">
           <input
-            className="h-9 w-full max-w-sm rounded-md border border-slate-300 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            placeholder="Search table in browser"
+            className="h-9 w-full max-w-sm rounded-lg border border-slate-300 px-3 text-sm outline-none focus:border-blue-700 focus:ring-[3px] focus:ring-blue-700/15"
+            placeholder="Search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -210,13 +221,13 @@ export function EnterpriseTable({ title, rows, searchable = true, empty = 'No re
       {filteredRows.length === 0 ? <EmptyState title={rows.length === 0 ? empty : 'No matching records.'} detail="Adjust filters or refresh the source system." /> : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left">
-            <thead className="bg-slate-50 text-[11px] uppercase tracking-[0.08em] text-slate-500">
-              <tr>{columns.map((column) => <th key={column} className="border-b border-slate-200 px-4 py-3 font-semibold">{labelize(column)}</th>)}</tr>
+            <thead className="text-xs text-slate-500">
+              <tr>{columns.map((column) => <th key={column} className="border-b border-slate-200 px-4 py-2.5 font-medium">{labelize(column)}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredRows.map((row, index) => (
-                <tr key={index} className="bg-white text-sm hover:bg-slate-50">
-                  {columns.map((column) => <td key={column} className="whitespace-nowrap px-4 py-3 text-slate-700">{formatValue(column, row[column])}</td>)}
+                <tr key={index} className="bg-white text-sm transition-colors hover:bg-slate-50">
+                  {columns.map((column) => <td key={column} className="whitespace-nowrap px-4 py-2.5 text-slate-700">{formatValue(column, row[column])}</td>)}
                 </tr>
               ))}
             </tbody>
@@ -228,15 +239,15 @@ export function EnterpriseTable({ title, rows, searchable = true, empty = 'No re
 }
 
 export function AlertBox({ message, tone = 'red' }: { message: string; tone?: Tone }) {
-  return <div className={`rounded-lg px-4 py-3 text-sm font-medium ring-1 ${toneClasses[tone]}`}>{message}</div>
+  return <div className={`rounded-lg px-4 py-3 text-sm ring-1 ${alertTone[asTone(tone)]}`}>{message}</div>
 }
 
 export function EmptyState({ title, detail }: { title: string; detail: string }) {
-  return <div className="p-8 text-center"><div className="text-sm font-semibold text-slate-800">{title}</div><div className="mt-1 text-sm text-slate-500">{detail}</div></div>
+  return <div className="px-6 py-10 text-center"><div className="text-sm font-medium text-slate-900">{title}</div><div className="mt-1 text-sm text-slate-500">{detail}</div></div>
 }
 
 function HealthPill({ label, tone }: { label: string; tone: Tone }) {
-  return <span className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600"><span className={`h-1.5 w-1.5 rounded-full ${tone === 'green' ? 'bg-emerald-500' : 'bg-amber-500'}`} />{label}</span>
+  return <span className="inline-flex items-center gap-2 text-xs text-slate-600"><span className={`h-1.5 w-1.5 rounded-full ${tone === 'green' ? 'bg-emerald-600' : 'bg-amber-500'}`} />{label}</span>
 }
 
 function formatValue(column: string, value: DataRow[string]) {

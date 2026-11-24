@@ -105,5 +105,5 @@ export default function AccountDetail() {
 }
 
 function Item({ k, v }: { k: string; v?: string | null }) {
-  return <div><dt className="text-xs uppercase tracking-wide text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || '—'}</dd></div>
+  return <div><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || '—'}</dd></div>
 }

@@ -87,8 +87,8 @@ function ConsoleRoutes() {
 
 function Pending({ title, note }: { title: string; note: string }) {
   return (
-    <PageFrame eyebrow="Module" title={title} subtitle="This module is part of the staged frontend redesign.">
-      <UnavailableState title={`${title} — pending redesign`} detail={note} />
+    <PageFrame eyebrow="Module" title={title} subtitle="The requested page is not part of this console.">
+      <UnavailableState title={title} detail={note} />
     </PageFrame>
   )
 }

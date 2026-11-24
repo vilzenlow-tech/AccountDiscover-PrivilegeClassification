@@ -164,11 +164,11 @@ export default function AssetsList() {
                 type="button"
                 onClick={() => setActiveTab(tab.key)}
                 className={cx(
-                  'rounded-lg border px-4 py-3 text-left transition',
-                  activeTab === tab.key ? 'border-blue-600 bg-white shadow-sm ring-1 ring-blue-100' : 'border-transparent hover:border-slate-200 hover:bg-white',
+                  'rounded-lg border px-4 py-3 text-left transition-colors',
+                  activeTab === tab.key ? 'border-slate-300 bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04)]' : 'border-transparent hover:border-slate-200 hover:bg-white',
                 )}
               >
-                <span className={cx('block text-sm font-semibold', activeTab === tab.key ? 'text-blue-700' : 'text-slate-800')}>{tab.label}</span>
+                <span className={cx('block text-sm font-medium', activeTab === tab.key ? 'text-blue-700' : 'text-slate-800')}>{tab.label}</span>
                 <span className="mt-0.5 block text-xs text-slate-500">{tab.detail}</span>
               </button>
             ))}
@@ -201,7 +201,7 @@ export default function AssetsList() {
                 </DataPanel>
               )}
               <DataPanel title="Asset command search" detail="Search across hostname, IP, instance, owner, business unit, environment, and criticality.">
-                <div className="space-y-3 bg-gradient-to-br from-white via-slate-50 to-blue-50/40 p-4">
+                <div className="space-y-3 p-4">
                   <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
                     <div className="relative flex-1">
                       <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
@@ -212,11 +212,11 @@ export default function AssetsList() {
                       <TextInput
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Search assets — hostname, IP, owner, environment…"
+                        placeholder="Search assets"
                         aria-label="Search assets"
                         className="h-11 rounded-xl border-slate-300 bg-white pl-10 pr-28 shadow-sm focus:border-blue-600 focus:ring-blue-100"
                       />
-                      <span className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400 sm:inline-flex">
+                      <span className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-400 sm:inline-flex">
                         Live filter
                       </span>
                     </div>
@@ -228,9 +228,9 @@ export default function AssetsList() {
                     <ActionButton variant="ghost" disabled={!search && !groupId} onClick={() => { setSearch(''); setGroupId('') }}>Clear</ActionButton>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    <span className="font-semibold uppercase tracking-wide text-slate-400">Try</span>
+                    <span className="font-medium text-slate-400">Try</span>
                     {['192.168', 'mongodb', 'production', 'IAM'].map((sample) => (
-                      <button key={sample} type="button" onClick={() => setSearch(sample)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 shadow-sm transition hover:border-blue-300 hover:text-blue-700">
+                      <button key={sample} type="button" onClick={() => setSearch(sample)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 shadow-sm transition-colors hover:border-blue-300 hover:text-blue-700">
                         {sample}
                       </button>
                     ))}
@@ -289,7 +289,7 @@ export default function AssetsList() {
                   <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-5">
                     <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-100 bg-blue-50 p-3">
                       <div>
-                        <div className="text-sm font-semibold text-blue-950">Need the correct format?</div>
+                        <div className="text-sm font-medium text-blue-950">Need the correct format?</div>
                         <div className="mt-0.5 text-xs text-blue-800">Use the sample workbook with required columns, examples, and platform dropdowns.</div>
                       </div>
                       <ActionButton onClick={() => downloadServerFile('/assets/import/template/excel', 'asset_bulk_import_template.xlsx')}>Download Excel template</ActionButton>
@@ -303,8 +303,8 @@ export default function AssetsList() {
                       {importState.isError && <InlineAlert tone="red">{apiErrorMessage(importState.error)}</InlineAlert>}
                     </div>
                   </div>
-                  <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
-                    <div className="font-semibold text-slate-900">Expected columns</div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
+                    <div className="font-medium text-slate-900">Expected columns</div>
                     <p className="mt-2 text-xs leading-5 text-slate-500">Columns marked in the template are accepted by the existing bulk import. Only hostname and platform are required.</p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       {['hostname', 'platform', 'ip_address', 'port', 'environment', 'owner', 'business_unit', 'criticality', 'connector_name'].map((column) => <Badge key={column} tone="slate">{column}</Badge>)}
@@ -313,7 +313,7 @@ export default function AssetsList() {
                 </div>
                 {importState.data?.errors?.length ? (
                   <div className="border-t border-slate-200 p-4 text-xs text-amber-800">
-                    <div className="font-semibold">Import warnings</div>
+                    <div className="font-medium">Import warnings</div>
                     <ul className="mt-2 list-disc space-y-1 pl-5">{importState.data.errors.slice(0, 5).map((err, i) => <li key={i}>Row {String(err.row ?? '—')}: {String(err.error ?? 'Unknown error')}</li>)}</ul>
                   </div>
                 ) : null}
@@ -328,17 +328,17 @@ export default function AssetsList() {
 
 function AssetSummary({ label, value, detail, tone }: { label: string; value: number; detail: string; tone: 'blue' | 'emerald' | 'slate' }) {
   const accents = {
-    blue: 'border-blue-200 bg-blue-50 text-blue-700',
-    emerald: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-    slate: 'border-slate-200 bg-slate-50 text-slate-700',
+    blue: 'text-slate-500',
+    emerald: 'text-slate-500',
+    slate: 'text-slate-500',
   }
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</span>
-        <span className={cx('rounded-full border px-2 py-0.5 text-xs font-semibold', accents[tone])}>{detail}</span>
+        <span className="text-[13px] text-slate-600">{label}</span>
+        <span className={cx('text-xs', accents[tone])}>{detail}</span>
       </div>
-      <div className="mt-3 text-3xl font-semibold tabular-nums text-slate-950">{value}</div>
+      <div className="mt-3 text-[1.75rem] font-medium leading-none tabular-nums text-slate-950">{value}</div>
     </div>
   )
 }

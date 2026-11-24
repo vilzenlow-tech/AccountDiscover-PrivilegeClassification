@@ -34,7 +34,7 @@ export default function AuditLogs() {
   return (
     <PageFrame
       eyebrow="Assurance"
-      title="Audit Logs"
+      title="Audit log"
       subtitle="Timestamped record of sensitive actions — logins, scans, exports, and configuration changes."
     >
       {!allowed ? (

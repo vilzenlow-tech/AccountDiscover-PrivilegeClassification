@@ -146,7 +146,7 @@ export default function Settings() {
 
   return (
     <PageFrame eyebrow="Administration" title="Settings" subtitle="Account profile, scan profiles, and scheduled discovery.">
-      <div className="flex flex-wrap gap-2">{(['profile', 'scan-profiles', 'schedules'] as Tab[]).map((t) => <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-semibold capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t.replace('-', ' ')}</button>)}</div>
+      <div className="flex flex-wrap gap-2">{(['profile', 'scan-profiles', 'schedules'] as Tab[]).map((t) => <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-medium capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t.replace('-', ' ')}</button>)}</div>
       {message && <InlineAlert tone="green">{message}</InlineAlert>}
       {error && <InlineAlert tone="red">{error}</InlineAlert>}
 
@@ -183,11 +183,11 @@ export default function Settings() {
                 </div>
 
                 <aside className="rounded-md border border-slate-200 bg-slate-50 p-4">
-                  <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Password standard</div>
+                  <div className="text-xs font-medium text-slate-500">Password standard</div>
                   <ul className="mt-3 space-y-2">
                     {passwordRules.map((rule) => (
                       <li key={rule.label} className="flex items-start gap-2 text-sm text-slate-700">
-                        <span className={cx('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold', rule.met ? 'bg-emerald-600 text-white' : 'bg-white text-slate-400 ring-1 ring-slate-300')}>
+                        <span className={cx('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-medium', rule.met ? 'bg-emerald-600 text-white' : 'bg-white text-slate-400 ring-1 ring-slate-300')}>
                           {rule.met ? '✓' : '•'}
                         </span>
                         <span>{rule.label}</span>
@@ -253,5 +253,5 @@ function RowActions({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => 
 }
 
 function Item({ k, v }: { k: string; v?: string | null }) {
-  return <div className="grid gap-2 px-4 py-3 sm:grid-cols-[150px_minmax(0,1fr)]"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{k}</dt><dd className="break-words font-medium text-slate-900">{v || '—'}</dd></div>
+  return <div className="grid gap-2 px-4 py-3 sm:grid-cols-[150px_minmax(0,1fr)]"><dt className="text-xs font-medium text-slate-500">{k}</dt><dd className="break-words font-medium text-slate-900">{v || '—'}</dd></div>
 }

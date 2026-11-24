@@ -107,14 +107,12 @@ export function ChangePasswordPage() {
 
 function AuthCard({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4">
-      <div className="w-full max-w-md rounded border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded bg-slate-950 text-xs font-semibold text-white">AD</div>
-          <div>
-            <h1 className="text-xl font-semibold text-slate-950">{title}</h1>
-            <p className="text-sm text-slate-500">{subtitle}</p>
-          </div>
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--page)] px-4">
+      <div className="mb-6 w-full max-w-md text-[15px] font-medium text-slate-950">Account Discovery</div>
+      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+        <div className="mb-6">
+          <h1 className="text-xl font-medium text-slate-950">{title}</h1>
+          <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
         </div>
         {children}
       </div>
