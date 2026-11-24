@@ -546,3 +546,91 @@ def test_redis_account_only_live_collection_uses_only_version_prerequisite_and_a
         result.probes,
         account_enumeration_complete=result.account_enumeration_complete,
     ) is True
+
+
+class _Rows:
+    """Offline DB-API stand-in: returns rows for the first matching SQL fragment."""
+
+    def __init__(self, rows):
+        self.rows, self.current = rows, []
+
+    def execute(self, sql, *params):
+        self.current = next((rows for fragment, rows in self.rows.items() if fragment in sql), [])
+
+    def fetchall(self):
+        return self.current
+
+    def cursor(self, *args, **kwargs):
+        return self
+
+    def close(self):
+        pass
+
+    def rollback(self):
+        pass
+
+
+def _mssql_driver():
+    rows = _Rows({
+        "FROM sys.server_principals sp": [{"name": "sa", "type_desc": "SQL_LOGIN", "sid_hex": "0x01"}],
+        "FROM sys.databases": [{"name": "AppDB", "has_access": 1}],
+        "FROM sys.database_principals": [{"user_name": "app", "user_type": "SQL_USER",
+                                          "authentication_type": "INSTANCE", "login_name": "sa"}],
+    })
+    return "pymssql", SimpleNamespace(connect=lambda **kwargs: rows)
+
+
+def _mongo_driver():
+    class Client:
+        def __init__(self, *args, **kwargs):
+            self.admin = self
+
+        def command(self, spec):
+            assert "usersInfo" in spec, f"non-account MongoDB command invoked: {spec}"
+            return {"users": [{"user": "app", "db": "admin", "roles": []}]}
+
+        def __getitem__(self, name):
+            raise KeyError(name)
+
+        def close(self):
+            pass
+
+    return "pymongo", SimpleNamespace(MongoClient=Client)
+
+
+@pytest.mark.parametrize(
+    ("platform", "driver"),
+    [(Platform.mssql, _mssql_driver), (Platform.mongodb, _mongo_driver)],
+    ids=["mssql", "mongodb"],
+)
+def test_central_live_account_inventory_scan_is_authoritative_for_shared_vocabulary(
+    monkeypatch, platform, driver
+):
+    """R6: the backend gate and the shared live collector agree on probe keys."""
+    from app.collectors import base
+    from app.services.scan_profile_defaults import ACCOUNT_INVENTORY_PROFILE
+
+    name, module = driver()
+    monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(
+        base, "get_settings", lambda: SimpleNamespace(collector_mode="live", env="development")
+    )
+    selection = ACCOUNT_INVENTORY_PROFILE["probe_selection"]
+    collector = get_collector(platform)
+    target = Target(
+        asset_id="asset", hostname="db", ip_address=None, instance=None, port=None,
+        platform=platform, selected_probe_keys=frozenset(selection["probes"]),
+    )
+
+    result = collector.collect(
+        target, Credential(username="audit", auth_method="password", secret="test-only-secret")
+    )
+
+    assert [probe.probe_key for probe in result.probes] == list(collector.account_enumeration_probes)
+    assert result.account_enumeration_complete is True
+    assert collection_is_authoritative(
+        selection,
+        collector.account_enumeration_probes,
+        result.probes,
+        account_enumeration_complete=result.account_enumeration_complete,
+    ) is True
