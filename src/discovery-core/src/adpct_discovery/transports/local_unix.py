@@ -38,6 +38,8 @@ class LocalRunner:
             self.failures.append(command)
             return CommandResult("", TRANSPORT_EXIT)
         code = completed.returncode
+        # subprocess captured the whole output as text, so counting characters
+        # here is exact: anything cut below is flagged, nothing is lost unseen.
         if len(completed.stdout) > OUTPUT_LIMIT and code == 0:
             code = 1  # truncated output is not a complete read
         if code: self.failures.append(command)

@@ -194,6 +194,91 @@ def test_local_runner_run_result_reports_exit_status(monkeypatch):
         assert runner.run_result("getent passwd").exit_code == 124
 
 
+# ── Output limit: bytes on the wire, not decoded characters ───────────────
+
+PASSWD_MULTIBYTE = (
+    "root:x:0:0:root:/root:/bin/bash\n"
+    "alice:x:1001:1001:Élodie Martin:/home/alice:/bin/bash\n"
+)
+
+
+class _SizedStream:
+    """A paramiko-like channel file that honours read(size) in bytes."""
+
+    def __init__(self, payload, code=0):
+        self.payload = payload
+        self.channel = SimpleNamespace(recv_exit_status=lambda: code)
+
+    def read(self, size=-1):
+        return self.payload if size is None or size < 0 else self.payload[:size]
+
+
+def _ssh_runner_class(payloads):
+    """A real SSHRunner whose paramiko client is replaced offline (no sockets)."""
+    from adpct_discovery.transports.ssh import SSHRunner
+
+    class Client:
+        def exec_command(self, command, timeout):
+            body = next((value for key, value in payloads.items() if command.endswith(key)), b"")
+            return None, _SizedStream(body), _SizedStream(b"")
+
+        def close(self):
+            pass
+
+    class OfflineSSHRunner(SSHRunner):
+        def __init__(self, **kwargs):
+            self.failures = []
+            self.observed_fingerprint = "verified"
+            self._client = Client()
+
+    return OfflineSSHRunner
+
+
+def test_ssh_runner_detects_truncation_of_multibyte_output(monkeypatch):
+    from adpct_discovery.transports import ssh as ssh_module
+
+    monkeypatch.setattr(ssh_module, "OUTPUT_LIMIT", 16)
+    runner = _ssh_runner_class({"getent passwd": ("é" * 12).encode()})()  # 12 characters, 24 bytes
+    result = runner.run_result("getent passwd")
+    assert result.exit_code != 0
+    assert result.stdout == "é" * 8  # only the first 16 bytes are kept
+    assert runner.failures == ["getent passwd"]
+
+    within = _ssh_runner_class({"getent passwd": ("é" * 8).encode()})()  # exactly 16 bytes
+    assert within.run_result("getent passwd").exit_code == 0
+
+
+def test_linux_enumeration_truncated_inside_last_field_is_incomplete(monkeypatch):
+    """A cut inside the shell field still parses; only the byte count reveals it."""
+    from adpct_discovery.transports import ssh as ssh_module
+
+    payload = PASSWD_MULTIBYTE.encode()
+    complete = collect_rhel(_ssh_runner_class({"getent passwd": payload}), selected=frozenset({"getent_passwd"}))
+    assert [a.account_name for a in complete.accounts] == ["root", "alice"]
+    assert complete.account_enumeration_complete is True
+
+    # Leaves "...:/bin/bas": still 7 fields, so the record looks valid.
+    monkeypatch.setattr(ssh_module, "OUTPUT_LIMIT", len(payload) - 3)
+    result = collect_rhel(_ssh_runner_class({"getent passwd": payload}), selected=frozenset({"getent_passwd"}))
+    assert result.account_enumeration_complete is False
+    assert next(p for p in result.probes if p.probe_key == "getent_passwd").exit_code != 0
+
+
+def test_local_runner_never_drops_multibyte_output_silently(monkeypatch):
+    """LocalRunner captures the whole output, then limits it by characters."""
+    import subprocess
+    from adpct_discovery.transports import local_unix
+
+    monkeypatch.setattr(local_unix, "OUTPUT_LIMIT", 16)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="é" * 12))
+    with local_unix.LocalRunner() as runner:
+        kept = runner.run_result("getent passwd")  # 24 bytes, but all 12 characters kept
+    assert (kept.exit_code, kept.stdout) == (0, "é" * 12)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="é" * 17))
+    with local_unix.LocalRunner() as runner:
+        assert runner.run_result("getent passwd").exit_code != 0
+
+
 def test_serialized_target_carries_flag():
     from adpct_discovery.serialization import serialize_result
 

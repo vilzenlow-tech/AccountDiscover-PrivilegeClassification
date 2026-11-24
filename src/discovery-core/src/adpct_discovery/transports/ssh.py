@@ -45,7 +45,9 @@ class SSHRunner:
         cmd=checked_command(command)
         try:
             _,stdout,stderr=self._client.exec_command("LC_ALL=C; export LC_ALL; " + cmd, timeout=min(max(timeout,1),30))
-            out=stdout.read(OUTPUT_LIMIT+1).decode("utf-8",errors="replace")
+            # The limit is in bytes. Compare before decoding: multibyte text has
+            # fewer characters than bytes, so a character count hides a cut.
+            raw=stdout.read(OUTPUT_LIMIT+1)
             # Errors may contain secrets or file content, so never serialize them.
             stderr.read(8192)
             code=stdout.channel.recv_exit_status()
@@ -55,10 +57,11 @@ class SSHRunner:
         except OSError:
             self.failures.append(command)
             return CommandResult("", TRANSPORT_EXIT)
-        if len(out)>OUTPUT_LIMIT and code==0:
+        if len(raw)>OUTPUT_LIMIT and code==0:
             code=1  # truncated output is not a complete read
         if code: self.failures.append(command)
-        return CommandResult(safe_output(command,out[:OUTPUT_LIMIT]), code)
+        out=raw[:OUTPUT_LIMIT].decode("utf-8",errors="replace")
+        return CommandResult(safe_output(command,out), code)
 
     def run(self, command, timeout=20):
         return self.run_result(command, timeout).stdout
