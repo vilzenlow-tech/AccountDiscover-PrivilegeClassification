@@ -251,7 +251,7 @@ def test_mssql_live_scan_collects_database_users_and_role_memberships(monkeypatc
             if "FROM sys.server_role_members" in self.sql:
                 return []
             if "FROM sys.databases" in self.sql:
-                return [{"name": "App]DB"}]
+                return [{"name": "App]DB", "state_desc": "ONLINE"}]
             if "FROM sys.database_principals dp" in self.sql:
                 return [
                     {"user_name": "app_user", "user_type": "SQL_USER",

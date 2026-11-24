@@ -573,7 +573,7 @@ class _Rows:
 def _mssql_driver():
     rows = _Rows({
         "FROM sys.server_principals sp": [{"name": "sa", "type_desc": "SQL_LOGIN", "sid_hex": "0x01"}],
-        "FROM sys.databases": [{"name": "AppDB", "has_access": 1}],
+        "FROM sys.databases": [{"name": "AppDB", "state_desc": "ONLINE", "has_access": 1}],
         "FROM sys.database_principals": [{"user_name": "app", "user_type": "SQL_USER",
                                           "authentication_type": "INSTANCE", "login_name": "sa"}],
     })

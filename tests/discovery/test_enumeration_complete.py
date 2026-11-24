@@ -480,7 +480,7 @@ def test_mysql_complete_only_when_users_enumerated(monkeypatch):
 MSSQL_ROWS = {
     "FROM sys.server_principals sp": [{"name": "audit", "type_desc": "SQL_LOGIN", "sid_hex": "0x0A"}],
     "FROM sys.server_role_members": [],
-    "FROM sys.databases": [{"name": "app", "has_access": 1}],
+    "FROM sys.databases": [{"name": "app", "state_desc": "ONLINE", "has_access": 1}],
     "FROM sys.database_principals": [{"user_name": "audit", "user_type": "SQL_USER",
                                       "authentication_type": "INSTANCE", "login_name": "audit"}],
 }
@@ -493,9 +493,41 @@ def test_mssql_complete_covers_logins_and_database_users(monkeypatch):
     result = MSSQLCollector().collect_live(_db_target("mssql"), CRED)
     assert result.account_enumeration_complete is True
     assert result.accounts[0].native_id == "0x0A"
-    inaccessible = {**MSSQL_ROWS, "FROM sys.databases": [{"name": "app", "has_access": 0}]}
+    inaccessible = {**MSSQL_ROWS, "FROM sys.databases": [{"name": "app", "state_desc": "ONLINE", "has_access": 0}]}
     monkeypatch.setitem(sys.modules, "pymssql", SimpleNamespace(connect=lambda **kw: Connection(inaccessible)))
     assert MSSQLCollector().collect_live(_db_target("mssql"), CRED).account_enumeration_complete is False
+
+
+class _StateFilteringCursor(Cursor):
+    """Applies a sys.databases state predicate the way SQL Server would."""
+
+    def execute(self, sql, *params):
+        super().execute(sql, *params)
+        if "FROM sys.databases" in sql and "state_desc = 'ONLINE'" in sql:
+            self.current = [row for row in self.current if row.get("state_desc") == "ONLINE"]
+
+
+@pytest.mark.parametrize("state", ["OFFLINE", "RESTORING", "RECOVERING", "RECOVERY_PENDING", "SUSPECT", "EMERGENCY"])
+def test_mssql_database_that_is_not_online_is_incomplete(monkeypatch, state):
+    """Users in an unreadable database are unknown, never 'disappeared'."""
+    from adpct_discovery.collectors.mssql import MSSQLCollector
+
+    rows = {**MSSQL_ROWS, "FROM sys.databases": [
+        {"name": "app", "state_desc": "ONLINE", "has_access": 1},
+        {"name": "archive", "state_desc": state, "has_access": 1},
+    ]}
+    conn = Connection(rows)
+    conn.cur = _StateFilteringCursor(rows)
+    monkeypatch.setitem(sys.modules, "pymssql", SimpleNamespace(connect=lambda **kw: conn))
+
+    result = MSSQLCollector().collect_live(_db_target("mssql"), CRED)
+
+    assert result.account_enumeration_complete is False
+    assert next(p for p in result.probes if p.probe_key == "db_users_roles").exit_code == 1
+    assert any("archive" in warning and state in warning for warning in result.warnings)
+    # The ONLINE database is still read, and the offline one is never opened.
+    assert "app/audit" in [a.account_name for a in result.accounts]
+    assert not any("USE [archive]" in sql for sql in conn.cur.statements)
 
 
 def test_mssql_account_plan_skips_role_members(monkeypatch):

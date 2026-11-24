@@ -147,7 +147,7 @@ def test_mongo_auth_database_and_inherited_scope(monkeypatch):
 
 def test_mssql_scoped_roles_survive(monkeypatch):
     from adpct_discovery.collectors.mssql import MSSQLCollector
-    rows={"FROM sys.server_principals sp":[{"name":"audit","type_desc":"SQL_LOGIN","password_last_set":datetime(2020,1,1)}], "FROM sys.server_role_members":[{"role_name":"sysadmin","member_name":"audit"}], "FROM sys.databases":[{"name":"app"}], "FROM sys.database_principals":[{"user_name":"audit","user_type":"SQL_USER","authentication_type":"INSTANCE","login_name":"audit","role_name":"db_owner"}]}
+    rows={"FROM sys.server_principals sp":[{"name":"audit","type_desc":"SQL_LOGIN","password_last_set":datetime(2020,1,1)}], "FROM sys.server_role_members":[{"role_name":"sysadmin","member_name":"audit"}], "FROM sys.databases":[{"name":"app","state_desc":"ONLINE"}], "FROM sys.database_principals":[{"user_name":"audit","user_type":"SQL_USER","authentication_type":"INSTANCE","login_name":"audit","role_name":"db_owner"}]}
     monkeypatch.setitem(sys.modules,"pymssql",SimpleNamespace(connect=lambda **kw:Connection(rows)))
     result=MSSQLCollector().collect_live(target("mssql"),Credential("audit","password","secret"))
     assert any(e.scope=="app" for e in result.accounts[0].entitlements)
@@ -168,7 +168,7 @@ def test_policy_read_failure_is_not_complete(monkeypatch,platform):
 
 def test_mssql_inaccessible_database_is_partial():
     from adpct_discovery.collectors.mssql_database_roles import collect_database_roles
-    conn=Connection({"FROM sys.databases":[{"name":"private","has_access":0}]})
+    conn=Connection({"FROM sys.databases":[{"name":"private","state_desc":"ONLINE","has_access":0}]})
     probes,accounts,roles,warnings=collect_database_roles(conn,conn.cur)
     assert warnings
     assert probes[-1].exit_code==1

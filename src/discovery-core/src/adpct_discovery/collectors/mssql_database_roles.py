@@ -13,9 +13,11 @@ HIGH_RISK_DB_ROLES = {
 }
 
 
+# Every database is listed. One that is not ONLINE (OFFLINE, RESTORING,
+# RECOVERING, SUSPECT, ...) cannot be read, so it must make the scan partial
+# rather than silently drop out of it together with its users.
 DATABASES_SQL = (
-    "SELECT name, HAS_DBACCESS(name) AS has_access FROM sys.databases "
-    "WHERE state_desc = 'ONLINE'"
+    "SELECT name, state_desc, HAS_DBACCESS(name) AS has_access FROM sys.databases"
 )
 USERS_AND_ROLES_SQL = (
     "SELECT dp.name AS user_name, dp.type_desc AS user_type, "
@@ -40,7 +42,7 @@ def _scoped_name(database: str, user: str) -> str:
 def collect_database_roles(
     conn: object, cur: object
 ) -> tuple[list[ProbeResult], list[NormalizedAccount], dict[str, list[NormalizedEntitlement]], list[str]]:
-    """Read accessible online databases, retaining explicit partial-scan errors."""
+    """Read accessible online databases; any database left unread is a warning."""
     probes: list[ProbeResult] = []
     accounts: list[NormalizedAccount] = []
     login_roles: dict[str, list[NormalizedEntitlement]] = {}
@@ -49,9 +51,17 @@ def collect_database_roles(
     try:
         cur.execute(DATABASES_SQL)
         rows = list(cur.fetchall())
-        databases = [row["name"] for row in rows if row.get("has_access", 1) == 1]
-        if any(row.get("has_access", 1) != 1 for row in rows):
+        # Only a row that says ONLINE is readable; anything else fails closed.
+        online = [row for row in rows if row.get("state_desc") == "ONLINE"]
+        not_online = [row for row in rows if row.get("state_desc") != "ONLINE"]
+        databases = [row["name"] for row in online if row.get("has_access", 1) == 1]
+        if any(row.get("has_access", 1) != 1 for row in online):
             warnings.append("One or more visible SQL Server databases are inaccessible.")
+        if not_online:
+            warnings.append(
+                "SQL Server databases are not ONLINE, so their users were not read: "
+                + ", ".join(f"{row.get('name')} ({row.get('state_desc') or 'unknown'})" for row in not_online)
+            )
         probes.append(probe("databases", DATABASES_SQL, databases))
     except Exception as exc:
         probes.append(probe("databases", DATABASES_SQL, None, exit_code=1, stderr=str(exc)))
