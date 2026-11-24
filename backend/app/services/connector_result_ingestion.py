@@ -59,8 +59,10 @@ def ingest_connector_result(db: Session, result: ConnectorAgentResult) -> None:
             observations=observations,
             partial=partial_status or not complete,
         )
-        if complete:
-            _classify_accounts(db, result.job_id, accounts, normalized)
+        # Classify before lifecycle recording so a newly privileged account is
+        # recognised (and alerted) even when entitlement coverage is partial;
+        # partial coverage may only escalate an established classification.
+        _classify_accounts(db, result.job_id, accounts, normalized, partial=not complete)
         from app.services.password_policy_ingestion import ingest_agent_policies
 
         ingest_agent_policies(
@@ -390,7 +392,15 @@ def _classify_accounts(
     connector_agent_job_id,
     accounts: list[Account],
     normalized: list[NormalizedAccount],
+    *,
+    partial: bool = False,
 ) -> None:
+    """Classify agent accounts; partial entitlement coverage may only escalate.
+
+    Mirrors the central path (``scan_persistence._evaluate_and_write_findings``):
+    an incomplete grant set can raise a classification (so a newly privileged
+    account is classified before lifecycle recording) but never lowers one.
+    """
     rules_db = db.query(ClassificationRule).filter(ClassificationRule.enabled.is_(True)).all()
     engine = RulesEngine(
         [
@@ -412,9 +422,18 @@ def _classify_accounts(
     )
     for acc, na in zip(accounts, normalized, strict=False):
         evaluated = engine.evaluate(na)
-        acc.privilege_classification = evaluated.winning_classification
-        acc.privilege_confidence = evaluated.winning_confidence
-        acc.risk_score = evaluated.risk_score
+        previous_severity = PRIVILEGE_SEVERITY.get(acc.privilege_classification, 0)
+        previous_confidence = acc.privilege_confidence or 0
+        previous_risk = acc.risk_score or 0
+        if not partial or PRIVILEGE_SEVERITY.get(evaluated.winning_classification, 0) >= previous_severity:
+            acc.privilege_classification = evaluated.winning_classification
+        if not partial or evaluated.matches:
+            acc.privilege_confidence = (
+                max(previous_confidence, evaluated.winning_confidence)
+                if partial
+                else evaluated.winning_confidence
+            )
+            acc.risk_score = max(previous_risk, evaluated.risk_score) if partial else evaluated.risk_score
 
         if connector_agent_job_id:
             db.query(PrivilegeFinding).filter(
@@ -432,6 +451,14 @@ def _classify_accounts(
                 ),
             )
             best = evaluated.matches[winning_idx]
+            best_severity = PRIVILEGE_SEVERITY.get(best.classification, 0)
+            # A partial result's winner only takes over when it does not lower
+            # the established classification (same rule as the central path).
+            best_applies = not partial or best_severity > previous_severity or (
+                best_severity == previous_severity
+                and best.confidence >= previous_confidence
+                and best.risk_score >= previous_risk
+            )
             for idx, match in enumerate(evaluated.matches):
                 db.add(
                     PrivilegeFinding(
@@ -444,7 +471,7 @@ def _classify_accounts(
                         classification=match.classification,
                         confidence=match.confidence,
                         risk_score=match.risk_score,
-                        is_winning=(idx == winning_idx),
+                        is_winning=(idx == winning_idx and best_applies),
                         direct=match.direct,
                         inheritance_path=match.inheritance_path,
                         explanation=match.explanation,
@@ -452,6 +479,8 @@ def _classify_accounts(
                         evaluated_at=datetime.now(UTC),
                     )
                 )
+            if not best_applies:
+                continue
             acc.evidence_summary = {
                 **(acc.evidence_summary or {}),
                 "connector_agent_rule_match": {

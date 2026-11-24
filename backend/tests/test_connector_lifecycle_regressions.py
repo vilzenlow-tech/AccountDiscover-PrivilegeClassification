@@ -12,6 +12,7 @@ from app.models.account_lifecycle import (
 from app.models.asset import Asset
 from app.models.connector_agent import ConnectorAgent, ConnectorAgentJob, ConnectorAgentResult
 from app.models.enums import (
+    PRIVILEGED_CLASSES,
     ConnectorAgentStatus,
     LifecycleEventType,
     Platform,
@@ -49,6 +50,8 @@ def _result(
     collection_mode="live",
     complete=True,
     full=True,
+    status="success",
+    coverage=None,
 ):
     job = ConnectorAgentJob(
         agent_id=agent.id,
@@ -67,13 +70,14 @@ def _result(
                     "asset_id": str(asset.id),
                     "hostname": f"agent-returned-{suffix}",
                     "platform": "windows",
-                    "status": "success",
+                    "status": status,
                     "scanned_at": scanned_at.isoformat(),
                     "collection_mode": collection_mode,
                     "account_enumeration_complete": complete,
                     "full_enumeration": full,
                     "accounts_discovered": len(accounts),
                     "accounts": accounts,
+                    **({"coverage": coverage} if coverage is not None else {}),
                 }
             ],
         },
@@ -141,6 +145,70 @@ def test_connector_result_preserves_asset_binding_native_ids_and_lifecycle(db_se
         == 1
     )
     assert db_session.query(LifecycleObservation).filter_by(eligible=True).count() == 2
+
+
+def test_partial_entitlement_coverage_still_classifies_and_alerts_new_privileged_account(db_session):
+    """Agent-path counterpart of the central R7 test (partial scan after a baseline)."""
+    asset = Asset(hostname="partial-coverage-host", platform=Platform.windows)
+    agent = ConnectorAgent(name="partial-coverage-agent", status=ConnectorAgentStatus.approved)
+    rule = ClassificationRule(
+        rule_key="connector-partial-local-admin",
+        name="Connector local administrator",
+        platform=Platform.windows,
+        predicate={
+            "entitlement_kind_name_in": {
+                "kind": "windows_local_group",
+                "names": ["Administrators"],
+            }
+        },
+        classify_as=PrivilegeClass.full_admin,
+        confidence=99,
+        risk_modifier=0,
+        explanation_template="Administrative account {account}",
+        priority=1,
+        enabled=True,
+        version=1,
+    )
+    db_session.add_all([asset, agent, rule])
+    db_session.flush()
+    baseline = _result(
+        db_session, agent, asset, [_account("alice", "SID-A")], scanned_at=NOW, suffix="one"
+    )
+    ingest_connector_result(db_session, baseline)
+    assert db_session.query(Notification).count() == 0
+    alice_baseline_class = db_session.query(Account).filter_by(account_name="alice").one().privilege_classification
+    assert alice_baseline_class in PRIVILEGED_CLASSES
+
+    # The coverage the bundled agent runtime emits for a partial collection.
+    alice_without_grants = {**_account("alice", "SID-A"), "entitlements": []}
+    partial = _result(
+        db_session,
+        agent,
+        asset,
+        [alice_without_grants, _account("bob", "SID-B")],
+        scanned_at=NOW + timedelta(hours=1),
+        suffix="two",
+        complete=False,
+        status="partial_success",
+        coverage={"accounts": "complete", "entitlements": "partial"},
+    )
+    ingest_connector_result(db_session, partial)
+    db_session.flush()
+
+    accounts = {account.account_name: account for account in db_session.query(Account).all()}
+    assert accounts["bob"].privilege_classification in PRIVILEGED_CLASSES
+    # Partial coverage may only escalate: alice's missing grants do not demote her.
+    assert accounts["alice"].privilege_classification == alice_baseline_class
+    created = (
+        db_session.query(AccountLifecycleEvent)
+        .filter_by(event_type=LifecycleEventType.created)
+        .one()
+    )
+    assert (created.account_name, created.is_privileged_at_event) == ("bob", True)
+    assert [
+        (notification.kind, notification.context["account_name"])
+        for notification in db_session.query(Notification).all()
+    ] == [("lifecycle.privileged_account_created", "bob")]
 
 
 def test_legacy_connector_sid_fallback_and_partial_result_is_ineligible(db_session):
