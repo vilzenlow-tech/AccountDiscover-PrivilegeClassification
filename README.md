@@ -182,7 +182,11 @@ Safety guard: database seeding and cleanup are allowed by default only for
 4. Create discovery service accounts per platform with read-only privileges
    (see `docs/least_privilege.md` in each collector module docstring).
 5. Deploy the backend behind an internal reverse proxy with mTLS (or SSO).
-6. Run `alembic upgrade head` and `python -m app.seed --production`.
+6. Run `python -m app.cli.reconcile_alembic_revision`, then `alembic upgrade head`
+   (`make migrate` runs both), then `python -m app.seed --production`. The
+   reconcile step re-stamps a database migrated on the pre-merge lifecycle
+   branch so the upgrade can reach head; on any other database it changes
+   nothing.
 7. Configure scheduled scans, scan profiles, blackout windows, and alert
    destinations through the UI.
 

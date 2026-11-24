@@ -1,4 +1,4 @@
-.PHONY: up down logs backend-sh fe-sh test lint build
+.PHONY: up down logs backend-sh fe-sh migrate test lint build
 
 up:
 	docker compose up -d --build
@@ -14,6 +14,10 @@ backend-sh:
 
 fe-sh:
 	docker compose exec frontend sh
+
+# Re-stamp a database migrated on the pre-merge lifecycle branch, then upgrade.
+migrate:
+	docker compose exec backend sh -c "python -m app.cli.reconcile_alembic_revision && alembic upgrade head"
 
 test:
 	docker compose exec backend npm test
