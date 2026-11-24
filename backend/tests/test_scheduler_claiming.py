@@ -133,18 +133,56 @@ def test_requires_approval_advances_without_job(db, make_schedule, celery_spy):
     assert celery_spy.calls == []
 
 
-def test_disabled_after_listing_is_skipped(db, session_factory, due_schedule, celery_spy, monkeypatch):
+def _change_between_listing_and_claim(monkeypatch, session_factory, schedule_id, **changes):
     original = scheduler._claim_and_create_scan_job
 
-    def disable_then_claim(schedule_id, now):
+    def change_then_claim(sid, now):
         with session_factory() as other:
-            other.get(ScheduledScan, schedule_id).enabled = False
+            row = other.get(ScheduledScan, schedule_id)
+            for key, value in changes.items():
+                setattr(row, key, value)
             other.commit()
-        return original(schedule_id, now)
+        return original(sid, now)
 
-    monkeypatch.setattr(scheduler, "_claim_and_create_scan_job", disable_then_claim)
+    monkeypatch.setattr(scheduler, "_claim_and_create_scan_job", change_then_claim)
+
+
+def test_disabled_after_listing_is_skipped(db, session_factory, due_schedule, celery_spy, monkeypatch):
+    schedule_id = due_schedule.id
+    before = _aware(due_schedule.next_run_at)
+    _change_between_listing_and_claim(monkeypatch, session_factory, schedule_id, enabled=False)
 
     scheduler.process_due_schedules()
 
+    row = refreshed(db, due_schedule)
     assert job_count(db) == 0
     assert celery_spy.calls == []
+    assert row.last_run_at is None
+    assert _aware(row.next_run_at) == before
+
+
+def test_moved_to_future_after_listing_is_skipped(db, session_factory, due_schedule, celery_spy, monkeypatch):
+    future = datetime.now(UTC) + timedelta(hours=6)
+    _change_between_listing_and_claim(
+        monkeypatch, session_factory, due_schedule.id, next_run_at=future
+    )
+
+    scheduler.process_due_schedules()
+
+    row = refreshed(db, due_schedule)
+    assert job_count(db) == 0
+    assert celery_spy.calls == []
+    assert row.last_run_at is None
+    assert _aware(row.next_run_at) == future
+
+
+def test_second_claim_with_same_now_is_a_no_op(db, due_schedule, celery_spy):
+    now = datetime.now(UTC)
+
+    first = scheduler._claim_and_create_scan_job(due_schedule.id, now)
+    second = scheduler._claim_and_create_scan_job(due_schedule.id, now)
+
+    assert first is not None
+    assert second is None
+    assert job_count(db) == 1
+    assert celery_spy.calls == []  # the claim never dispatches; process_due_schedules does
