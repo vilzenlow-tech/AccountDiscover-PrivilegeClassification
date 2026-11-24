@@ -129,6 +129,7 @@ def test_skipping_a_required_probe_marks_collection_incomplete(platform):
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 def test_linux_live_account_plan_does_not_invoke_non_account_commands(monkeypatch):
     from app.collectors import _ssh
 
@@ -211,6 +212,25 @@ def test_ssh_runner_captures_remote_exit_status_and_stderr():
     assert result.exit_code == 23
 
 
+def test_offline_guard_stops_delegated_live_path_before_any_network(offline_delegated_live_path):
+    """The Task 3 xfails below fail on this sentinel, never on a real SSH login."""
+    import socket
+
+    guard = offline_delegated_live_path
+    with pytest.raises(guard.blocked):
+        get_collector(Platform.ubuntu).collect_live(
+            _live_account_target(Platform.ubuntu),
+            Credential(username="reader", auth_method="password", secret="secret"),
+        )
+    assert guard.runner.constructed == 1
+    assert guard.attempts == []
+
+    with pytest.raises(OSError, match="network access is blocked"):
+        socket.getaddrinfo("host", 22)
+    assert guard.attempts == ["getaddrinfo"]
+    guard.attempts.clear()
+
+
 SSH_LIVE_ACCOUNT_CASES = [
     (Platform.rhel, "root:x:0:0:root:/root:/bin/bash\n"),
     (Platform.centos, "root:x:0:0:root:/root:/bin/bash\n"),
@@ -274,6 +294,7 @@ def _install_ssh_result(monkeypatch, *, stdout, exit_code, stderr=""):
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("platform", "valid_output"),
     SSH_LIVE_ACCOUNT_CASES,
@@ -326,6 +347,7 @@ def test_live_ssh_account_probe_failure_is_never_authoritative(
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 def test_failed_live_required_probe_cannot_emit_destructive_lifecycle_event(
     db_session,
     monkeypatch,
@@ -388,6 +410,7 @@ def test_failed_live_required_probe_cannot_emit_destructive_lifecycle_event(
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("failure_kind", "exit_code", "stdout"),
     [
@@ -429,6 +452,7 @@ def test_rhel_full_live_required_probe_failure_is_incomplete(
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("redis_version", "expected_account", "expected_calls"),
     [

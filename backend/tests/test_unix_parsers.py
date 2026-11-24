@@ -224,6 +224,7 @@ def _install_ssh_result(monkeypatch, *, stdout):
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("platform", "valid_output", "malformed_output"),
     SSH_MIXED_ACCOUNT_CASES,
@@ -254,6 +255,7 @@ def test_mixed_valid_and_malformed_live_ssh_output_is_incomplete(
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 def test_rhel_full_live_mixed_output_is_incomplete(monkeypatch):
     _install_ssh_result(
         monkeypatch,
@@ -274,6 +276,7 @@ def test_rhel_full_live_mixed_output_is_incomplete(monkeypatch):
 
 
 @pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
 def test_mixed_live_output_cannot_emit_destructive_lifecycle_event(
     db_session,
     monkeypatch,
