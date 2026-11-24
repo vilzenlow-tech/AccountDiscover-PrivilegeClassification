@@ -36,8 +36,11 @@ HIGH_RISK_SERVER_ROLES = {
 
 class MSSQLCollector(BaseCollector):
     platform = Platform.mssql
-    probes = ("server_logins", "server_roles", "server_role_members", "databases", "db_users_roles")
-    account_enumeration_probes = ("server_logins",)
+    # Probe keys match the shared live collector (adpct_discovery) so mock and
+    # live scans speak one vocabulary. Database users are accounts too, so the
+    # database list and per-database users are part of account enumeration.
+    probes = ("server_principals", "server_roles", "server_role_members", "databases", "db_users_roles")
+    account_enumeration_probes = ("server_principals", "databases", "db_users_roles")
 
     def collect_mock(self, target: Target) -> CollectionResult:
         server_logins = [
@@ -68,7 +71,7 @@ class MSSQLCollector(BaseCollector):
         }
         probes_out = [
             probe(
-                "server_logins",
+                "server_principals",
                 "SELECT name, type_desc AS type, is_disabled, default_database_name, "
                 "CONVERT(varchar(85), sid, 1) AS sid_hex "
                 "FROM sys.server_principals WHERE type IN ('S','U','G')",

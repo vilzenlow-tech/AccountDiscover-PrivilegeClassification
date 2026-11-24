@@ -74,7 +74,7 @@ def test_database_mocks_map_platform_native_identifiers():
     assert next(account for account in oracle.accounts if account.account_name == "SYS").native_id == "0"
     assert next(account for account in mssql.accounts if account.account_name == "sa").native_id == "0x01"
     assert next(account for account in postgresql.accounts if account.account_name == "postgres").native_id == "10"
-    mssql_probe = next(probe for probe in mssql.probes if probe.probe_key == "server_logins")
+    mssql_probe = next(probe for probe in mssql.probes if probe.probe_key == "server_principals")
     assert "AS sid_hex" in mssql_probe.command
 
 

@@ -51,7 +51,7 @@ const accountInventory: ScanProfile = {
   platforms: [],
   mode: 'safe',
   probe_selection: {
-    probes: ['getent_passwd', 'get_localusers', 'server_logins'],
+    probes: ['getent_passwd', 'get_localusers', 'server_principals'],
   },
   target_scope: { all_enabled: true },
   throttle_ms: 0,

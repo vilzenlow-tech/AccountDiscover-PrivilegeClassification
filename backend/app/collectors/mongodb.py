@@ -54,8 +54,10 @@ def _classify_mongo_principal(username: str) -> PrincipalType:
 
 class MongoCollector(BaseCollector):
     platform = Platform.mongodb
-    probes = ("list_users", "get_roles", "list_databases")
-    account_enumeration_probes = ("list_users",)
+    # Probe keys match the shared live collector (adpct_discovery) so mock and
+    # live scans speak one vocabulary.
+    probes = ("usersInfo", "get_roles", "list_databases")
+    account_enumeration_probes = ("usersInfo",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:
@@ -153,7 +155,7 @@ class MongoCollector(BaseCollector):
         }
 
         probes_out = [
-            probe("list_users", "db.adminCommand({usersInfo:1,showPrivileges:true})", all_users),
+            probe("usersInfo", "db.adminCommand({usersInfo:1,showPrivileges:true})", all_users),
             probe("get_roles", "db.adminCommand({rolesInfo:1,showPrivileges:true})", custom_roles),
             probe(
                 "list_databases",

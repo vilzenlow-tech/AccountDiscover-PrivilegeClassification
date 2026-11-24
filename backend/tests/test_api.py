@@ -251,10 +251,12 @@ class TestAccountInventoryProfile:
                 "services_runas",
                 "scheduled_tasks_runas",
                 "dba_users",
-                "server_logins",
+                "server_principals",
+                "databases",
+                "db_users_roles",
                 "mysql_users",
                 "pg_roles",
-                "list_users",
+                "usersInfo",
                 "acl_list",
             ]
         }
@@ -289,10 +291,12 @@ class TestAccountInventoryProfile:
                 "services_runas",
                 "scheduled_tasks_runas",
                 "dba_users",
-                "server_logins",
+                "server_principals",
+                "databases",
+                "db_users_roles",
                 "mysql_users",
                 "pg_roles",
-                "list_users",
+                "usersInfo",
                 "acl_list",
             ]
         }

@@ -42,10 +42,11 @@ EXPECTED_PROBES = {
         "scheduled_tasks_runas",
     ),
     Platform.oracle_db: ("dba_users",),
-    Platform.mssql: ("server_logins",),
+    # One vocabulary with the shared live collectors (adpct_discovery).
+    Platform.mssql: ("server_principals", "databases", "db_users_roles"),
     Platform.mysql: ("mysql_users",),
     Platform.postgresql: ("pg_roles",),
-    Platform.mongodb: ("list_users",),
+    Platform.mongodb: ("usersInfo",),
     Platform.redis: ("acl_list",),
 }
 PLATFORMS = list(EXPECTED_PROBES)
