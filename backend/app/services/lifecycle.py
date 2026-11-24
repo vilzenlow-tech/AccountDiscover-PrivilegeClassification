@@ -36,6 +36,7 @@ from app.services.lifecycle_state import (
     load_prior_account_state as load_prior_account_state,
 )
 from app.services.lifecycle_state import record_observation, sync_live_state
+from app.services.scan_profile_defaults import canonical_probe_keys
 
 
 def _active_rules(db: Session) -> list[ExpectedAccountRule]:
@@ -50,6 +51,8 @@ def validated_probe_keys(probe_selection: object) -> frozenset[str] | None:
 
     Only ``None`` and an empty dictionary are full scans. Falsey values of any
     other shape are malformed rather than aliases for unrestricted execution.
+    Probe keys saved before the shared-vocabulary rename are read through
+    ``LEGACY_PROBE_KEY_ALIASES``, so old profiles keep narrowing correctly.
     """
     if probe_selection is None or probe_selection == {}:
         return None
@@ -60,7 +63,7 @@ def validated_probe_keys(probe_selection: object) -> frozenset[str] | None:
         isinstance(probe, str) for probe in selected
     ):
         raise ValueError("Malformed probe selection: 'probes' must be a list of strings")
-    return frozenset(selected)
+    return frozenset(canonical_probe_keys(selected))
 
 
 def enumeration_is_authoritative(

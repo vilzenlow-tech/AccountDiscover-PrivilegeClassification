@@ -331,6 +331,40 @@ class TestAccountInventoryProfile:
             get_collector(Platform.rhel).account_enumeration_probes,
         ) is False
 
+    def test_profile_saved_through_api_stores_current_probe_names(self, client, admin_token):
+        """R9: a profile written after the rename never persists legacy keys."""
+        from app.models.job import ScanProfile
+
+        def stored(profile_id):
+            with TestSessionLocal() as db:
+                return db.get(ScanProfile, uuid.UUID(profile_id)).probe_selection
+
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        payload = {
+            "name": "Legacy Inventory",
+            "platforms": [],
+            "mode": "safe",
+            "probe_selection": {"probes": ["getent_passwd", "server_logins", "list_users"]},
+        }
+        canonical = {
+            "probes": ["getent_passwd", "server_principals", "databases", "db_users_roles", "usersInfo"]
+        }
+
+        created = client.post("/api/v1/scan-profiles", json=payload, headers=headers)
+        assert created.status_code == 201, created.text
+        assert created.json()["probe_selection"] == canonical
+        profile_id = created.json()["id"]
+        assert stored(profile_id) == canonical
+
+        updated = client.put(
+            f"/api/v1/scan-profiles/{profile_id}",
+            json={**payload, "probe_selection": {"probes": ["list_users", "usersInfo"]}},
+            headers=headers,
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["probe_selection"] == {"probes": ["usersInfo"]}
+        assert stored(profile_id) == {"probes": ["usersInfo"]}
+
 
 class TestUserManagement:
     def test_admin_can_create_assign_disable_and_reset_user(self, client, admin_token):

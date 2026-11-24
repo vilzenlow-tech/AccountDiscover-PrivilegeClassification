@@ -634,3 +634,54 @@ def test_central_live_account_inventory_scan_is_authoritative_for_shared_vocabul
         result.probes,
         account_enumeration_complete=result.account_enumeration_complete,
     ) is True
+
+
+@pytest.mark.parametrize(
+    ("platform", "driver", "legacy_key"),
+    [(Platform.mssql, _mssql_driver, "server_logins"), (Platform.mongodb, _mongo_driver, "list_users")],
+    ids=["mssql", "mongodb"],
+)
+def test_saved_profile_with_legacy_probe_keys_still_narrows_and_is_authoritative(
+    monkeypatch, platform, driver, legacy_key
+):
+    """R9: selections saved before the R6 rename are aliased at read time."""
+    from app.collectors import base
+    from app.models.job import ScanProfile
+    from app.services.lifecycle import enumeration_is_authoritative, validated_probe_keys
+    from app.services.schedule_coverage import _profile_supports_asset
+
+    name, module = driver()
+    monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(
+        base, "get_settings", lambda: SimpleNamespace(collector_mode="live", env="development")
+    )
+    # Persisted before the rename; no data migration rewrites it (plan 3 owns 0022).
+    profile = ScanProfile(
+        name="Account Inventory", platforms=[],
+        probe_selection={"probes": ["getent_passwd", legacy_key, "acl_list"]},
+    )
+    collector = get_collector(platform)
+
+    # The same read path scan_service.run_target uses: validate, then collect.
+    selected = validated_probe_keys(profile.probe_selection)
+    assert set(collector.account_enumeration_probes) <= selected
+    assert legacy_key not in selected
+    assert enumeration_is_authoritative(profile.probe_selection, collector.account_enumeration_probes)
+    assert _profile_supports_asset(profile, SimpleNamespace(platform=platform))
+    target = Target(
+        asset_id="asset", hostname="db", ip_address=None, instance=None, port=None,
+        platform=platform, selected_probe_keys=selected,
+    )
+
+    result = collector.collect(
+        target, Credential(username="audit", auth_method="password", secret="test-only-secret")
+    )
+
+    assert [probe.probe_key for probe in result.probes] == list(collector.account_enumeration_probes)
+    assert result.account_enumeration_complete is True
+    assert collection_is_authoritative(
+        profile.probe_selection,
+        collector.account_enumeration_probes,
+        result.probes,
+        account_enumeration_complete=result.account_enumeration_complete,
+    ) is True
