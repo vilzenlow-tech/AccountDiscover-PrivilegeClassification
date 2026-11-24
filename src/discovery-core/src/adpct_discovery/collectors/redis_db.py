@@ -47,6 +47,7 @@ class RedisCollector(BaseCollector):
     platform = Platform.redis
 
     probes = ("acl_list", "acl_whoami", "info_server", "config_requirepass")
+    account_enumeration_probes = ("acl_list",)
 
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
@@ -69,30 +70,44 @@ class RedisCollector(BaseCollector):
             socket_timeout=20, socket_connect_timeout=20, decode_responses=True,
             ssl=target.options.get("tls", False), ssl_cert_reqs="required",
         )
+        acl_list_raw: list[str] = []
+        acl_whoami = None
         try:
+            # INFO server is the version prerequisite for every ACL read.
             server_info = r.info("server")
-            redis_version = server_info.get("redis_version", "0.0.0")
-            major = int(redis_version.split(".")[0])
+            try:
+                major = int(str(server_info["redis_version"]).split(".", 1)[0])
+                if major <= 0:
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                raise RuntimeError("Redis INFO server did not return a valid redis_version") from None
 
-            if major >= 6:
-                # ACL system available
-                acl_list_raw = r.acl_list()
-                acl_whoami = r.acl_whoami()
-            else:
-                # Legacy single-password mode; synthesise a 'default' user entry
+            if major < 6:
+                # Legacy single-password mode has no ACL list to enumerate.
                 raise RuntimeError("Redis ACL discovery requires Redis 6 or newer")
+            if target.wants_probe("acl_list"):
+                acl_list_raw = r.acl_list()
+            if target.wants_probe("acl_whoami"):
+                acl_whoami = r.acl_whoami()
 
         finally:
             r.close()
 
+        acl_lines = list(acl_list_raw) if isinstance(acl_list_raw, (list, tuple)) else []
         probes_out = [
-            probe("acl_list", "ACL LIST", [" ".join(token for token in line.split() if not token.startswith(("#", ">", "<"))) for line in acl_list_raw]),
+            probe("acl_list", "ACL LIST", [" ".join(token for token in str(line).split() if not token.startswith(("#", ">", "<"))) for line in acl_lines]),
             probe("acl_whoami",        "ACL WHOAMI",            acl_whoami),
             probe("info_server",       "INFO server",           server_info),
         ]
+        probes_out = [item for item in probes_out if target.wants_probe(item.probe_key)]
 
-        accounts = _parse_acl_list(acl_list_raw, source=target.hostname)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        accounts = _parse_acl_list([str(line) for line in acl_lines], source=target.hostname)
+        # Every ACL LIST line must be a parseable "user <name> <on|off> ..." record.
+        acl_valid = isinstance(acl_list_raw, (list, tuple)) and all(
+            len(str(line).split()) >= 3 and str(line).split()[0] == "user" for line in acl_lines
+        )
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts,
+                                account_enumeration_complete=target.wants_probe("acl_list") and acl_valid and bool(accounts))
 
 
 def _parse_acl_list(acl_list: list[str], source: str) -> list[NormalizedAccount]:

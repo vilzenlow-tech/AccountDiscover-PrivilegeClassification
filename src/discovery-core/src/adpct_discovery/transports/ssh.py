@@ -3,7 +3,7 @@ import base64
 import hashlib
 import hmac
 import io
-from .catalog import checked_command, safe_output
+from .catalog import OUTPUT_LIMIT, TIMEOUT_EXIT, TRANSPORT_EXIT, CommandResult, checked_command, safe_output
 
 
 class SSHHostKeyMismatch(RuntimeError): pass
@@ -41,19 +41,27 @@ class SSHRunner:
             self._client.close()
             raise
 
-    def run(self, command, timeout=20):
+    def run_result(self, command, timeout=20):
         cmd=checked_command(command)
         try:
             _,stdout,stderr=self._client.exec_command("LC_ALL=C; export LC_ALL; " + cmd, timeout=min(max(timeout,1),30))
-            out=stdout.read(4_000_001).decode("utf-8",errors="replace")
+            out=stdout.read(OUTPUT_LIMIT+1).decode("utf-8",errors="replace")
             # Errors may contain secrets or file content, so never serialize them.
             stderr.read(8192)
             code=stdout.channel.recv_exit_status()
-            if code or len(out)>4_000_000: self.failures.append(command)
-            return safe_output(command,out[:4_000_000])
-        except (OSError, TimeoutError):
+        except TimeoutError:
             self.failures.append(command)
-            return ""
+            return CommandResult("", TIMEOUT_EXIT)
+        except OSError:
+            self.failures.append(command)
+            return CommandResult("", TRANSPORT_EXIT)
+        if len(out)>OUTPUT_LIMIT and code==0:
+            code=1  # truncated output is not a complete read
+        if code: self.failures.append(command)
+        return CommandResult(safe_output(command,out[:OUTPUT_LIMIT]), code)
+
+    def run(self, command, timeout=20):
+        return self.run_result(command, timeout).stdout
 
     def __enter__(self): return self
     def __exit__(self,*args): self._client.close()

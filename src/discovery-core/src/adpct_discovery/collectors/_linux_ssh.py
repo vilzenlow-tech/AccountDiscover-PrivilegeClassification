@@ -33,6 +33,7 @@ class LinuxSSHCollector(BaseCollector):
 
     # Override in subclasses for accurate source_type labelling.
     _source_type: str = "linux_local"
+    account_enumeration_probes = ("getent_passwd",)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         if not credential and target.options.get("execution_mode") != "local":
@@ -50,7 +51,19 @@ class LinuxSSHCollector(BaseCollector):
         expected_fp = target.options.get("ssh_host_fingerprint")
 
         basic = target.options.get("scan_type") == "basic_discovery"
-        shadow_raw, sudoers_d = [], {}
+
+        def planned(probe_key: str) -> bool:
+            if basic and probe_key not in {"getent_passwd", "getent_group"}:
+                return False
+            return target.wants_probe(probe_key)
+
+        from adpct_discovery.transports.catalog import run_command
+
+        shadow_raw: list[str] = []
+        sudoers_d: dict[str, list[str]] = {}
+        passwd_raw: list[str] = []
+        group_raw: list[str] = []
+        passwd_result = None
         sudoers_main = lastlog_text = timezone_offset = wtmp_text = authlog_text = ""
         policy_raw_texts: dict[str, str] = {}
         with SSHRunner(
@@ -62,26 +75,32 @@ class LinuxSSHCollector(BaseCollector):
             expected_fingerprint=expected_fp or None,
         ) as ssh:
             observed_fp = ssh.observed_fingerprint
-            passwd_raw = [l for l in ssh.run("getent passwd").splitlines() if l.strip()]
-            group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
-            if not basic:
+            # Only the planned probes run: a narrowed (account-only) plan never
+            # invokes a non-account command on the host.
+            if planned("getent_passwd"):
+                passwd_result = run_command(ssh, "getent passwd")
+                passwd_raw = [l for l in passwd_result.stdout.splitlines() if l.strip()]
+            if planned("getent_group"):
+                group_raw = [l for l in ssh.run("getent group").splitlines() if l.strip()]
+            if planned("shadow_status"):
                 # Fields: 1 user, 2 pw, 3 lastchg, 5 max, 8 expire. Colon-joined so
                 # empty fields survive (space-joined awk output collapses them).
                 shadow_raw = ssh.run(
                     "awk -F: 'BEGIN{OFS=\":\"}{print $1,$2,$3,$5,$8}' /etc/shadow 2>/dev/null || true"
                 ).splitlines()
+            if planned("sudoers"):
                 sudoers_main = ssh.run("cat /etc/sudoers 2>/dev/null || true")
                 sudoers_d_files = [
                     f.strip()
                     for f in ssh.run("ls /etc/sudoers.d/ 2>/dev/null || true").splitlines()
                     if f.strip()
                 ]
-                sudoers_d: dict[str, list[str]] = {}
                 for fname in sudoers_d_files:
                     content = ssh.run(f"cat /etc/sudoers.d/{fname} 2>/dev/null || true")
                     sudoers_d[f"/etc/sudoers.d/{fname}"] = [
                         l for l in content.splitlines() if l.strip() and not l.startswith("#")
                     ]
+            if planned("lastlog"):
                 lastlog_text = ssh.run("lastlog 2>/dev/null || true")
                 timezone_offset = ssh.run("date +%z 2>/dev/null || true").strip()
                 wtmp_text = ssh.run("last -F -w 2>/dev/null || true")
@@ -90,6 +109,7 @@ class LinuxSSHCollector(BaseCollector):
                     "/var/log/secure /var/log/auth.log /var/log/secure-* /var/log/auth.log-* "
                     "2>/dev/null | tail -n 1000 || true"
                 )
+            if not basic:
                 # Password policy collection — runs inside the session while open
                 if target.options.get("collect_password_policy"):
                     policy_raw_texts["pwquality"] = ssh.run(
@@ -108,7 +128,7 @@ class LinuxSSHCollector(BaseCollector):
 
         failures = getattr(ssh, "failures", [])
         warnings = ["One or more Unix probes failed; preconfigured read access may be required."] if failures else []
-        if not basic and (not shadow_raw or not sudoers_main):
+        if (planned("shadow_status") and not shadow_raw) or (planned("sudoers") and not sudoers_main):
             warnings.append("Shadow or sudoers evidence is unavailable.")
 
         # --- Parse shadow ------------------------------------------------
@@ -142,33 +162,44 @@ class LinuxSSHCollector(BaseCollector):
         authlog_map = parse_authlog_last(authlog_text, tz_offset=timezone_offset)
         login_map = merge_login_evidence(lastlog_map, wtmp_map, authlog_map)
 
-        probes_out = [
-            probe("getent_passwd", "getent passwd", passwd_raw),
-            probe("getent_group", "getent group", group_raw),
-            probe(
+        probes_out = []
+        if planned("getent_passwd"):
+            probes_out.append(probe("getent_passwd", "getent passwd", passwd_raw,
+                                    exit_code=passwd_result.exit_code))
+        if planned("getent_group"):
+            probes_out.append(probe("getent_group", "getent group", group_raw))
+        if planned("shadow_status"):
+            probes_out.append(probe(
                 "shadow_status",
                 "awk -F: 'BEGIN{OFS=\":\"}{print $1,$2,$3,$5,$8}' /etc/shadow",
                 {u: e.password_status for u, e in shadow_entries.items()},
-            ),
-            probe("sudoers", "cat /etc/sudoers + sudoers.d", sudoers_parsed),
-            probe(
-                "lastlog", "lastlog",
-                {u: (dt.isoformat() if dt else ("never" if never else "unknown"))
-                 for u, (dt, never) in lastlog_map.items()},
-            ),
-            probe("wtmp_last", "last -F -w", {u: dt.isoformat() for u, dt in wtmp_map.items()}),
-            probe("authlog_last", "grep auth session evidence from system auth logs", {u: dt.isoformat() for u, dt in authlog_map.items()}),
-        ]
+            ))
+        if planned("sudoers"):
+            probes_out.append(probe("sudoers", "cat /etc/sudoers + sudoers.d", sudoers_parsed))
+        if planned("lastlog"):
+            probes_out.extend([
+                probe(
+                    "lastlog", "lastlog",
+                    {u: (dt.isoformat() if dt else ("never" if never else "unknown"))
+                     for u, (dt, never) in lastlog_map.items()},
+                ),
+                probe("wtmp_last", "last -F -w", {u: dt.isoformat() for u, dt in wtmp_map.items()}),
+                probe("authlog_last", "grep auth session evidence from system auth logs", {u: dt.isoformat() for u, dt in authlog_map.items()}),
+            ])
 
         accounts: list[NormalizedAccount] = []
+        passwd_records_valid = True
         for line in passwd_raw:
             parts = line.split(":")
-            if len(parts) < 7:
+            if len(parts) < 7 or not parts[0]:
+                passwd_records_valid = False
+                warnings.append("Malformed passwd entry skipped.")
                 continue
             name, _, uid, gid, gecos, home, shell = parts[:7]
             try:
                 uid_i, gid_i = int(uid), int(gid)
             except ValueError:
+                passwd_records_valid = False
                 warnings.append("Malformed passwd entry skipped.")
                 continue
             principal_type = self._classify_principal(name, shell, uid_i)
@@ -289,10 +320,13 @@ class LinuxSSHCollector(BaseCollector):
                     confidence_score=0,
                 )]
 
-        if basic:
-            probes_out = [item for item in probes_out if item.probe_key in {"getent_passwd", "getent_group"}]
         for item in probes_out:
-            if (item.probe_key == "getent_passwd" and ("getent passwd" in failures or not passwd_raw)) or (item.probe_key == "getent_group" and "getent group" in failures):
+            # The remote exit status is kept as reported; an empty account list
+            # with exit 0 is still missing evidence.
+            if item.probe_key == "getent_passwd" and (item.exit_code != 0 or not passwd_raw):
+                item.exit_code = item.exit_code or 1
+                item.stderr_excerpt = "Required evidence unavailable"
+            if item.probe_key == "getent_group" and "getent group" in failures:
                 item.exit_code = 1
                 item.stderr_excerpt = "Required evidence unavailable"
             if (item.probe_key == "shadow_status" and not shadow_entries) or (item.probe_key == "sudoers" and not sudoers_main) or (item.probe_key == "lastlog" and not lastlog_text):
@@ -302,6 +336,12 @@ class LinuxSSHCollector(BaseCollector):
             platform=self.platform,
             probes=probes_out,
             accounts=accounts,
+            account_enumeration_complete=(
+                passwd_result is not None
+                and passwd_result.exit_code == 0
+                and bool(accounts)
+                and passwd_records_valid
+            ),
             observed_ssh_fingerprint=observed_fp,
             password_policies=policies,
             warnings=warnings,

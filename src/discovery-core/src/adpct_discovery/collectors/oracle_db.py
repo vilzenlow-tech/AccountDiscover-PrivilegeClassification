@@ -60,6 +60,7 @@ class OracleDBCollector(BaseCollector):
     platform = Platform.oracle_db
 
     probes = ("dba_users", "dba_sys_privs", "dba_role_privs", "dba_profiles")
+    account_enumeration_probes = ("dba_users",)
 
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
@@ -105,52 +106,62 @@ class OracleDBCollector(BaseCollector):
             conn.call_timeout = 20000
             cur = conn.cursor()
 
-            cur.execute("""
-                SELECT username, account_status, created, last_login, profile,
-                       oracle_maintained, common, expiry_date, lock_date
-                FROM dba_users
-                ORDER BY username
-            """)
             users = []
-            for row in cur.fetchall():
-                users.append({
-                    "username": row[0], "status": row[1],
-                    "created": row[2],            # datetime | None (kept raw)
-                    "last_login": row[3],         # datetime | None (kept raw)
-                    "profile": row[4],
-                    "oracle_maintained": row[5],
-                    "common": row[6],
-                    "expiry_date": row[7],        # password expiry datetime | None
-                    "lock_date": row[8],
-                })
+            users_valid = True
+            if target.wants_probe("dba_users"):
+                cur.execute("""
+                    SELECT username, account_status, created, last_login, profile,
+                           oracle_maintained, common, expiry_date, lock_date, user_id
+                    FROM dba_users
+                    ORDER BY username
+                """)
+                for row in cur.fetchall():
+                    if not row or not row[0]:
+                        users_valid = False
+                        continue
+                    users.append({
+                        "username": row[0], "status": row[1],
+                        "created": row[2],            # datetime | None (kept raw)
+                        "last_login": row[3],         # datetime | None (kept raw)
+                        "profile": row[4],
+                        "oracle_maintained": row[5],
+                        "common": row[6],
+                        "expiry_date": row[7],        # password expiry datetime | None
+                        "lock_date": row[8],
+                        "user_id": row[9] if len(row) > 9 else None,
+                    })
 
-            rows = optional_rows(cur,"""
+            def secondary(key, statement):
+                # Narrowed (account-only) plans never run non-account queries.
+                return optional_rows(cur, statement, failures, key) if target.wants_probe(key) else []
+
+            rows = secondary('dba_sys_privs', """
                 SELECT grantee, privilege, admin_option
                 FROM dba_sys_privs
                 ORDER BY grantee, privilege
-            """, failures, 'dba_sys_privs')
+            """)
             sys_privs: dict[str, list] = {}
             for grantee, priv, admin in rows:
                 sys_privs.setdefault(grantee, []).append({"privilege": priv, "admin_option": admin == "YES"})
 
-            rows = optional_rows(cur,"""
+            rows = secondary('dba_role_privs', """
                 SELECT grantee, granted_role, admin_option, default_role
                 FROM dba_role_privs
                 ORDER BY grantee, granted_role
-            """, failures, 'dba_role_privs')
+            """)
             role_privs: dict[str, list] = {}
             for grantee, role, admin, default in rows:
                 role_privs.setdefault(grantee, []).append({"role": role, "admin_option": admin == "YES"})
 
-            rows = optional_rows(cur,"""
+            rows = secondary('dba_profiles', """
                 SELECT profile, resource_name, limit
                 FROM dba_profiles
                 WHERE resource_type = 'PASSWORD'
-            """, failures, 'dba_profiles')
+            """)
             profiles = {}
             for profile, resource, limit in rows:
                 profiles.setdefault(profile, {})[resource] = limit
-            rows = optional_rows(cur,"SELECT grantee, owner, table_name, privilege, grantable FROM dba_tab_privs", failures, 'dba_tab_privs')
+            rows = secondary('dba_tab_privs', "SELECT grantee, owner, table_name, privilege, grantable FROM dba_tab_privs")
             object_privs = list(rows)
 
         finally:
@@ -168,6 +179,7 @@ class OracleDBCollector(BaseCollector):
             probe("dba_sys_privs",  "SELECT * FROM dba_sys_privs",  sys_privs),
             probe("dba_role_privs", "SELECT * FROM dba_role_privs", role_privs),
         ]
+        probes_out = [item for item in probes_out if target.wants_probe(item.probe_key)]
 
         for item in probes_out:
             if item.probe_key in failures:
@@ -229,6 +241,7 @@ class OracleDBCollector(BaseCollector):
                 platform_created_at=_aware(u.get("created")),
                 is_shared=False,
                 password_never_expires=(str(lifetime).strip().upper() == "UNLIMITED"),
+                native_id=str(u["user_id"]) if u.get("user_id") is not None else None,
                 evidence_summary={
                     "status": u.get("status"), "profile": u.get("profile"),
                     "common": u.get("common"), "oracle_maintained": u.get("oracle_maintained"),
@@ -241,5 +254,8 @@ class OracleDBCollector(BaseCollector):
         if target.options.get("collect_password_policy"):
             from .oracle_policy import password_policies
             policies = password_policies(profiles, target)
+        # The DBA_USERS query raises on failure, so reaching here with it planned
+        # means the account list was read; every row must also have parsed.
         return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies,
-                                warnings=["Metadata query unavailable: " + key for key in sorted(failures)])
+                                warnings=["Metadata query unavailable: " + key for key in sorted(failures)],
+                                account_enumeration_complete=target.wants_probe("dba_users") and users_valid and bool(accounts))

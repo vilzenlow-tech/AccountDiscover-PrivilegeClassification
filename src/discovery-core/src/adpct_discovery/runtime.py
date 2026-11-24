@@ -4,7 +4,7 @@ from importlib import import_module
 from time import monotonic
 from .contracts import Credential, Target
 from .enums import Platform
-from .serialization import json_safe
+from .serialization import serialize_result
 
 DATABASES = {"oracle_db": ("oracle_db", "OracleDBCollector"), "mysql": ("mysql", "MySQLCollector"),
              "mongodb": ("mongodb", "MongoCollector"), "mssql": ("mssql", "MSSQLCollector"),
@@ -41,6 +41,10 @@ def collect_target(target: dict, credential: dict | None, options: dict | None =
     result = {k: target.get(k) for k in ("asset_id", "hostname", "ip_address", "platform", "instance", "port")}
     result.update(schema_version=2, collector_version="0.1.0", execution_mode=mode, status="failed", accounts_discovered=0,
                   accounts=[], probes=[], password_policies=[], warnings=[], coverage={}, error_code=None,
+                  # Lifecycle may mark an account removed only when both are a
+                  # literal True: the plan ran every account probe, and they
+                  # all exited 0 and parsed fully.
+                  account_enumeration_complete=False, full_enumeration=False,
                   scanned_at=datetime.now(UTC).isoformat())
     try:
         if platform not in DATABASES and platform not in LINUX and platform not in LEGACY:
@@ -58,9 +62,12 @@ def collect_target(target: dict, credential: dict | None, options: dict | None =
             from .transports.local_unix import validate_local_target
             validate_local_target(spec)
         cred = Credential(username=credential.get("username", ""), auth_method=credential.get("auth_method", "password"), secret=credential.get("secret"), extra=credential.get("extra") or {}) if credential else None
-        collected = collector_for(platform).collect_live(spec, cred)
-        safe = json_safe(collected, (credential.get("secret"),) if credential else ())
-        result.update({k: safe[k] for k in ("accounts", "probes", "password_policies", "warnings")})
+        collector = collector_for(platform)
+        collected = collector.collect_live(spec, cred)
+        safe = serialize_result(collected, (credential.get("secret"),) if credential else ())
+        result.update({k: safe[k] for k in ("accounts", "probes", "password_policies", "warnings", "account_enumeration_complete")})
+        planned = getattr(collector, "enumeration_planned", None)
+        result["full_enumeration"] = bool(planned) and planned(spec) is True
         good = {p["probe_key"] for p in result["probes"] if p.get("exit_code") == 0}
         failed_probes = any(p.get("exit_code") != 0 for p in result["probes"])
         required = REQUIRED[platform]

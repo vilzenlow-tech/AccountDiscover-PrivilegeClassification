@@ -22,7 +22,7 @@ def db_session(tmp_path):
 
 
 class DelegatedLiveRunnerBlocked(RuntimeError):
-    """The delegated live path reached the shared SSH runner (Task 3 retargets this)."""
+    """A live-path test reached the shared SSH runner without installing a fake."""
 
 
 @pytest.fixture
@@ -31,11 +31,10 @@ def offline_delegated_live_path(monkeypatch):
 
     Backend ``collect_live`` delegates through ``app.collectors._portable`` to the
     shared engine, which builds ``CentralSSHRunner`` from
-    ``adpct_discovery.transports.ssh.SSHRunner``. Tests that only fake the backend
-    ``app.collectors._ssh`` runner would otherwise open real SSH sessions. This
-    swaps the shared runner for a sentinel that raises before any connection and
-    refuses every socket connect/resolve; teardown fails the test (even an xfail)
-    if anything tried to reach the network.
+    ``adpct_discovery.transports.ssh.SSHRunner``. This swaps that runner for a
+    sentinel that raises before any connection and refuses every socket
+    connect/resolve. A test then installs its own offline fake runner over the
+    sentinel; teardown fails the test if anything tried to reach the network.
     """
     from adpct_discovery.transports import ssh as shared_ssh
 

@@ -189,7 +189,9 @@ def _live_account_target(platform, *, selected=True):
 
 
 def _install_ssh_result(monkeypatch, *, stdout):
-    from app.collectors import _ssh
+    # Offline stand-in for the discovery-core runner that backend collect_live
+    # reaches through app.collectors._portable (CentralSSHRunner subclasses it).
+    from adpct_discovery.transports import ssh as _ssh
 
     class FakeSSHRunner:
         observed_fingerprint = "fingerprint"
@@ -223,7 +225,6 @@ def _install_ssh_result(monkeypatch, *, stdout):
     monkeypatch.setattr(_ssh, "SSHRunner", FakeSSHRunner)
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("platform", "valid_output", "malformed_output"),
@@ -254,7 +255,6 @@ def test_mixed_valid_and_malformed_live_ssh_output_is_incomplete(
     ) is False
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 def test_rhel_full_live_mixed_output_is_incomplete(monkeypatch):
     _install_ssh_result(
@@ -275,7 +275,6 @@ def test_rhel_full_live_mixed_output_is_incomplete(monkeypatch):
     assert result.account_enumeration_complete is False
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 def test_mixed_live_output_cannot_emit_destructive_lifecycle_event(
     db_session,

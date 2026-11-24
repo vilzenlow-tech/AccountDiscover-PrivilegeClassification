@@ -20,6 +20,12 @@ class Target:
     port: int | None
     platform: Platform
     options: dict = field(default_factory=dict)
+    # None means an unnarrowed full scan. Any frozenset, including an empty
+    # one, is an explicitly narrowed plan: collectors run only those probes.
+    selected_probe_keys: frozenset[str] | None = None
+
+    def wants_probe(self, probe_key: str) -> bool:
+        return self.selected_probe_keys is None or probe_key in self.selected_probe_keys
 
 @dataclass
 class Credential:
@@ -76,6 +82,9 @@ class NormalizedAccount:
     account_expires_at: datetime | None = None
     platform_created_at: datetime | None = None
     never_logged_in: bool | None = None   # True = positive "never" evidence
+    # Platform-native stable identifier (Oracle USER_ID, MSSQL sid, Postgres
+    # oid). Lifecycle uses it for rename detection.
+    native_id: str | None = None
     owner: str | None = None
     evidence_summary: dict = field(default_factory=dict)
     entitlements: list[NormalizedEntitlement] = field(default_factory=list)
@@ -165,6 +174,10 @@ class CollectionResult:
     probes: list[ProbeResult]
     accounts: list[NormalizedAccount]
     warnings: list[str] = field(default_factory=list)
+    # True only when every account-producing probe ran, exited 0 and parsed
+    # fully. Anything less is a partial view, and absence-based lifecycle
+    # transitions (an account marked removed) must never be drawn from it.
+    account_enumeration_complete: bool = False
     # Set by SSH collectors on live runs: SHA-256 host-key fingerprint observed
     # during the session (base64, no padding).  The scan service persists this
     # back to asset.ssh_host_fingerprint for TOFU verification on future scans.
@@ -174,5 +187,15 @@ class CollectionResult:
     password_policies: list[NormalizedPasswordPolicy] = field(default_factory=list)
 
 class BaseCollector:
+    # Probes whose output makes the account list complete. One vocabulary is
+    # shared with the backend collectors (mock and delegated live paths).
+    account_enumeration_probes: tuple[str, ...] = ()
+
     def collect(self, target, credential):
         return self.collect_live(target, credential)
+
+    def enumeration_planned(self, target) -> bool:
+        """Whether this plan runs every account enumeration probe."""
+        return bool(self.account_enumeration_probes) and all(
+            target.wants_probe(key) for key in self.account_enumeration_probes
+        )

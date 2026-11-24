@@ -54,7 +54,8 @@ def _classify_mongo_principal(username: str) -> PrincipalType:
 
 class MongoCollector(BaseCollector):
     platform = Platform.mongodb
-    probes = ("list_users", "get_roles", "list_databases")
+    probes = ("usersInfo",)
+    account_enumeration_probes = ("usersInfo",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:
@@ -90,9 +91,19 @@ class MongoCollector(BaseCollector):
         raw_ldap_enabled: bool = False
         raw_policy_error: str | None = None
         lab_login_events: dict[str, datetime] = {}
+        users: list = []
+        users_valid = False
         try:
-            users_info = client.admin.command({"usersInfo": {"forAllDBs": True}, "showCredentials": False, "showPrivileges": True})
-            users = users_info.get("users", [])
+            if target.wants_probe("usersInfo"):
+                users_info = client.admin.command({"usersInfo": {"forAllDBs": True}, "showCredentials": False, "showPrivileges": True})
+                listed = users_info.get("users") if isinstance(users_info, dict) else None
+                # A reply without a users list is not an enumeration.
+                users_valid = isinstance(listed, list)
+                for user in listed if users_valid else ():
+                    if isinstance(user, dict) and isinstance(user.get("user"), str) and user["user"]:
+                        users.append(user)
+                    else:
+                        users_valid = False
 
             try:
                 for event in client["adpct_lab_app"]["adpct_lab_account_login_events"].find(
@@ -121,7 +132,11 @@ class MongoCollector(BaseCollector):
         finally:
             client.close()
 
-        probes_out = [probe("usersInfo", "db.adminCommand({usersInfo:{forAllDBs:true}})", [str(u.get("user")) for u in users])]
+        probes_out = []
+        if target.wants_probe("usersInfo"):
+            probes_out.append(probe("usersInfo", "db.adminCommand({usersInfo:{forAllDBs:true}})", [str(u.get("user")) for u in users],
+                                    exit_code=0 if users_valid else 1,
+                                    stderr=None if users_valid else "User list unavailable or malformed"))
         accounts = []
         admin_critical_names = {"root", "userAdminAnyDatabase", "dbAdminAnyDatabase", "clusterAdmin", "readWriteAnyDatabase"}
         for u in users:
@@ -160,7 +175,8 @@ class MongoCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MongoCollector._collect_policy_live(raw_auth_mechs, raw_ldap_enabled, raw_policy_error, target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies,
+                                account_enumeration_complete=users_valid and bool(accounts))
 
     @staticmethod
     def _collect_policy_live(

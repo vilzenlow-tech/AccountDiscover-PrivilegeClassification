@@ -36,7 +36,9 @@ HIGH_RISK_SERVER_ROLES = {
 
 class MSSQLCollector(BaseCollector):
     platform = Platform.mssql
-    probes = ("server_logins", "server_roles", "server_role_members", "databases", "db_users_roles")
+    probes = ("server_principals", "server_role_members", "databases", "db_users_roles")
+    # Logins plus database users: both are accounts on this asset.
+    account_enumeration_probes = ("server_principals", "databases", "db_users_roles")
 
 
     def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
@@ -60,39 +62,52 @@ class MSSQLCollector(BaseCollector):
         try:
             cur = conn.cursor(as_dict=True)
 
-            # Session login time is only available since the last instance restart.
-            cur.execute(
-                "SELECT sp.name, sp.type_desc, sp.is_disabled, sp.default_database_name, "
-                "CONVERT(datetime2, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')) AS password_last_set, "
-                "s.last_session_login, "
-                "COALESCE(sl.is_policy_checked,     1) AS is_policy_checked, "
-                "COALESCE(sl.is_expiration_checked, 1) AS is_expiration_checked "
-                "FROM sys.server_principals sp "
-                "LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id "
-                "LEFT JOIN (SELECT login_name, MAX(login_time) AS last_session_login "
-                "           FROM sys.dm_exec_sessions GROUP BY login_name) s "
-                "       ON s.login_name = sp.name "
-                "WHERE sp.type IN ('S','U','G') AND sp.name NOT LIKE '##%'"
-            )
-            logins = list(cur.fetchall())
+            logins: list[dict] = []
+            logins_valid = True
+            if target.wants_probe("server_principals"):
+                # Session login time is only available since the last instance restart.
+                cur.execute(
+                    "SELECT sp.name, sp.type_desc, sp.is_disabled, sp.default_database_name, "
+                    "CONVERT(varchar(85), sp.sid, 1) AS sid_hex, "
+                    "CONVERT(datetime2, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')) AS password_last_set, "
+                    "s.last_session_login, "
+                    "COALESCE(sl.is_policy_checked,     1) AS is_policy_checked, "
+                    "COALESCE(sl.is_expiration_checked, 1) AS is_expiration_checked "
+                    "FROM sys.server_principals sp "
+                    "LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id "
+                    "LEFT JOIN (SELECT login_name, MAX(login_time) AS last_session_login "
+                    "           FROM sys.dm_exec_sessions GROUP BY login_name) s "
+                    "       ON s.login_name = sp.name "
+                    "WHERE sp.type IN ('S','U','G') AND sp.name NOT LIKE '##%'"
+                )
+                for row in cur.fetchall():
+                    if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
+                        logins_valid = False
+                        continue
+                    logins.append(row)
 
             # ── Server role memberships ───────────────────────────────────────
-            try:
-                cur.execute(
-                    "SELECT r.name AS role_name, m.name AS member_name "
-                    "FROM sys.server_role_members rm "
-                    "JOIN sys.server_principals r ON rm.role_principal_id = r.principal_id "
-                    "JOIN sys.server_principals m ON rm.member_principal_id = m.principal_id"
-                )
-                role_members = list(cur.fetchall())
-            except Exception:
-                role_members = []
-                role_warning = "Server role memberships are unavailable."
+            role_members: list = []
+            if target.wants_probe("server_role_members"):
+                try:
+                    cur.execute(
+                        "SELECT r.name AS role_name, m.name AS member_name "
+                        "FROM sys.server_role_members rm "
+                        "JOIN sys.server_principals r ON rm.role_principal_id = r.principal_id "
+                        "JOIN sys.server_principals m ON rm.member_principal_id = m.principal_id"
+                    )
+                    role_members = list(cur.fetchall())
+                except Exception:
+                    role_members = []
+                    role_warning = "Server role memberships are unavailable."
             role_map: dict[str, list[str]] = {}
             for rm in role_members:
                 role_map.setdefault(rm["member_name"], []).append(rm["role_name"])
 
-            db_probes, db_accounts, db_login_roles, db_warnings = collect_database_roles(conn, cur)
+            # Database users are accounts too: they are read with the database list.
+            db_probes, db_accounts, db_login_roles, db_warnings = [], [], {}, []
+            if target.wants_probe("databases") or target.wants_probe("db_users_roles"):
+                db_probes, db_accounts, db_login_roles, db_warnings = collect_database_roles(conn, cur)
 
             # ── Password policy (collected while connection is still open) ────
             if target.options.get("collect_password_policy"):
@@ -111,12 +126,11 @@ class MSSQLCollector(BaseCollector):
                     for lo in logins
                 ],
             ),
-            probe("server_role_members", "sys.server_role_members", role_members),
+            probe("server_role_members", "sys.server_role_members", role_members,
+                  exit_code=1 if role_warning else 0, stderr=role_warning),
             *db_probes,
         ]
-        if role_warning:
-            probes_out[1].exit_code = 1
-            probes_out[1].stderr_excerpt = role_warning
+        probes_out = [item for item in probes_out if target.wants_probe(item.probe_key)]
         accounts: list[NormalizedAccount] = []
         for login in logins:
             name: str = login["name"]
@@ -179,6 +193,7 @@ class MSSQLCollector(BaseCollector):
                     password_never_expires=pwd_never_expires,
                     password_last_changed=pwd_last_set,
                     never_logged_in=None,  # absence of a session is NOT proof of never
+                    native_id=login.get("sid_hex") or None,
                     evidence_summary={
                         "login_type": type_desc,
                         "default_db": login.get("default_database_name", ""),
@@ -190,12 +205,22 @@ class MSSQLCollector(BaseCollector):
                     entitlements=ents,
                 )
             )
+        # Logins and every accessible database's users must all have been read:
+        # a database that could not be read hides users whose absence proves nothing.
+        db_status = {item.probe_key: item.exit_code for item in db_probes}
         return CollectionResult(
             platform=self.platform,
             probes=probes_out,
             accounts=accounts + db_accounts,
             warnings=([role_warning] if role_warning else []) + db_warnings,
             password_policies=policies,
+            account_enumeration_complete=(
+                self.enumeration_planned(target)
+                and logins_valid
+                and bool(logins)
+                and db_status.get("databases") == 0
+                and db_status.get("db_users_roles") == 0
+            ),
         )
 
     @staticmethod

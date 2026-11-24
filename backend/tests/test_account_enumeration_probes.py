@@ -129,10 +129,11 @@ def test_skipping_a_required_probe_marks_collection_incomplete(platform):
     assert result.account_enumeration_complete is False
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 def test_linux_live_account_plan_does_not_invoke_non_account_commands(monkeypatch):
-    from app.collectors import _ssh
+    # Backend collect_live delegates to discovery-core, whose runner is faked
+    # offline here (the guard fixture refuses every socket).
+    from adpct_discovery.transports import ssh as _ssh
 
     commands: list[str] = []
 
@@ -258,7 +259,9 @@ def _live_account_target(platform, *, selected=True):
 
 
 def _install_ssh_result(monkeypatch, *, stdout, exit_code, stderr=""):
-    from app.collectors import _ssh
+    # Offline stand-in for the discovery-core runner that backend collect_live
+    # reaches through app.collectors._portable (CentralSSHRunner subclasses it).
+    from adpct_discovery.transports import ssh as _ssh
 
     class FakeSSHRunner:
         observed_fingerprint = "fingerprint"
@@ -294,7 +297,32 @@ def _install_ssh_result(monkeypatch, *, stdout, exit_code, stderr=""):
     monkeypatch.setattr(_ssh, "SSHRunner", FakeSSHRunner)
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
+@pytest.mark.usefixtures("offline_delegated_live_path")
+@pytest.mark.parametrize(
+    ("platform", "valid_output"),
+    SSH_LIVE_ACCOUNT_CASES,
+    ids=[platform.value for platform, _ in SSH_LIVE_ACCOUNT_CASES],
+)
+def test_live_ssh_account_probe_success_is_authoritative(monkeypatch, platform, valid_output):
+    """Positive control: the same offline fake yields an authoritative result."""
+    _install_ssh_result(monkeypatch, stdout=valid_output, exit_code=0)
+    collector = get_collector(platform)
+
+    result = collector.collect_live(
+        _live_account_target(platform),
+        Credential(username="reader", auth_method="password", secret="secret"),
+    )
+
+    assert [account.account_name for account in result.accounts] == ["root"]
+    assert result.account_enumeration_complete is True
+    assert collection_is_authoritative(
+        {"probes": list(collector.account_enumeration_probes)},
+        collector.account_enumeration_probes,
+        result.probes,
+        account_enumeration_complete=result.account_enumeration_complete,
+    ) is True
+
+
 @pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("platform", "valid_output"),
@@ -337,7 +365,9 @@ def test_live_ssh_account_probe_failure_is_never_authoritative(
         for probe in result.probes
         if probe.probe_key == collector.account_enumeration_probes[0]
     )
-    assert required_probe.exit_code == exit_code
+    # A failed remote status is kept as reported. discovery-core reports an
+    # empty account list as a failed read (exit 1) even when the remote said 0.
+    assert required_probe.exit_code == (1 if failure_kind == "empty" else exit_code)
     assert result.account_enumeration_complete is False
     assert collection_is_authoritative(
         {"probes": list(collector.account_enumeration_probes)},
@@ -347,7 +377,6 @@ def test_live_ssh_account_probe_failure_is_never_authoritative(
     ) is False
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 def test_failed_live_required_probe_cannot_emit_destructive_lifecycle_event(
     db_session,
@@ -410,7 +439,6 @@ def test_failed_live_required_probe_cannot_emit_destructive_lifecycle_event(
     assert gone.lifecycle_state == "present"
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("failure_kind", "exit_code", "stdout"),
@@ -442,7 +470,8 @@ def test_rhel_full_live_required_probe_failure_is_incomplete(
     required_probe = next(
         probe for probe in result.probes if probe.probe_key == "getent_passwd"
     )
-    assert required_probe.exit_code == exit_code
+    # An empty account list is a failed read in discovery-core (exit 1).
+    assert required_probe.exit_code == (1 if failure_kind == "empty" else exit_code)
     assert result.account_enumeration_complete is False
     assert collection_is_authoritative(
         None,
@@ -452,12 +481,13 @@ def test_rhel_full_live_required_probe_failure_is_incomplete(
     ) is False
 
 
-@pytest.mark.xfail(strict=True, reason="Task 3: enumeration completeness on the shared live path")
 @pytest.mark.usefixtures("offline_delegated_live_path")
 @pytest.mark.parametrize(
     ("redis_version", "expected_account", "expected_calls"),
     [
-        ("5.0.14", "default", ["info"]),
+        # Redis < 6 has no ACL LIST to enumerate. The shared collector refuses
+        # it rather than inventing a 'default' user with guessed grants.
+        ("5.0.14", None, ["info"]),
         ("7.2.4", "modern", ["info", "acl_list"]),
         (None, None, ["info"]),
         ("-1.0", None, ["info"]),
@@ -496,7 +526,8 @@ def test_redis_account_only_live_collection_uses_only_version_prerequisite_and_a
     monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=FakeRedis))
     collector = get_collector(Platform.redis)
     if expected_account is None:
-        with pytest.raises(RuntimeError, match="valid redis_version"):
+        message = "Redis 6 or newer" if redis_version == "5.0.14" else "valid redis_version"
+        with pytest.raises(RuntimeError, match=message):
             collector.collect_live(_live_account_target(Platform.redis), credential=None)
         assert calls == expected_calls
         return

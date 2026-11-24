@@ -43,6 +43,7 @@ def _classify_mysql_principal(username: str) -> PrincipalType:
 class MySQLCollector(BaseCollector):
     platform = Platform.mysql
     probes = ("mysql_users", "mysql_grants", "mysql_roles", "mysql_locked")
+    account_enumeration_probes = ("mysql_users",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:
@@ -137,13 +138,21 @@ class MySQLCollector(BaseCollector):
         lab_account_metadata: dict[str, tuple[PrincipalType | None, InteractiveStatus | None]] = {}
         try:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT User, Host, account_locked, plugin, password_expired, "
-                    "password_lifetime, password_last_changed FROM mysql.user"
-                )
-                users = cur.fetchall()
+                users = []
+                users_valid = True
+                if target.wants_probe("mysql_users"):
+                    cur.execute(
+                        "SELECT User, Host, account_locked, plugin, password_expired, "
+                        "password_lifetime, password_last_changed FROM mysql.user"
+                    )
+                    for row in cur.fetchall():
+                        # An anonymous account has User == '' and is still an account.
+                        if not isinstance(row, dict) or not isinstance(row.get("User"), str) or not isinstance(row.get("Host"), str):
+                            users_valid = False
+                            continue
+                        users.append(row)
                 grants_map: dict[str, list[str]] = {}
-                for u in users:
+                for u in users if target.wants_probe("mysql_grants") else ():
                     try:
                         cur.execute("SHOW GRANTS FOR %s@%s", (u["User"], u["Host"]))
                         grants_map[f"{u['User']}@{u['Host']}"] = [r[list(r.keys())[0]] for r in cur.fetchall()]
@@ -211,6 +220,7 @@ class MySQLCollector(BaseCollector):
                 MySQLCollector._json_safe_rows([dict(u) for u in users]),
             )
         ]
+        probes_out = [item for item in probes_out if target.wants_probe(item.probe_key)]
         accounts = []
         for u in users:
             key = f"{u['User']}@{u['Host']}"
@@ -258,7 +268,10 @@ class MySQLCollector(BaseCollector):
             policies = MySQLCollector._collect_policy_live(raw_vp_vars, raw_lifetime, raw_history, target)
             if any("policy query" in warning for warning in warnings):
                 for policy in policies: policy.collection_error = "Password policy queries unavailable"
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies, warnings=warnings)
+        # The mysql.user query raises on failure; reaching here with it planned
+        # means the account list was read, and every row must also have parsed.
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies, warnings=warnings,
+                                account_enumeration_complete=target.wants_probe("mysql_users") and users_valid and bool(accounts))
 
     @staticmethod
     def _collect_policy_live(

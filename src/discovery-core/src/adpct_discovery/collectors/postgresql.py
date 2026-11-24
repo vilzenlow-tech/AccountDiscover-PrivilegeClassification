@@ -50,6 +50,7 @@ class PostgreSQLCollector(BaseCollector):
     platform = Platform.postgresql
 
     probes = ("pg_roles", "pg_auth_members", "pg_shadow")
+    account_enumeration_probes = ("pg_roles",)
 
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
@@ -75,23 +76,28 @@ class PostgreSQLCollector(BaseCollector):
                              password=credential.secret or "", connect_timeout=20, sslmode=sslmode,
                              options="-c statement_timeout=20000", autocommit=True) as conn:
             with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
-                           rolcanlogin, rolreplication, rolbypassrls,
-                           rolconnlimit, rolvaliduntil
-                    FROM pg_roles
-                    ORDER BY rolname
-                """)
-                roles = [
-                    {
-                        "rolname": r[0], "rolsuper": r[1], "rolinherit": r[2],
-                        "rolcreaterole": r[3], "rolcreatedb": r[4],
-                        "rolcanlogin": r[5], "rolreplication": r[6],
-                        "rolbypassrls": r[7], "rolconnlimit": r[8],
-                        "rolvaliduntil": str(r[9]) if r[9] else None,
-                    }
-                    for r in cur.fetchall()
-                ]
+                roles = []
+                roles_valid = True
+                if target.wants_probe("pg_roles"):
+                    cur.execute("""
+                        SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb,
+                               rolcanlogin, rolreplication, rolbypassrls,
+                               rolconnlimit, rolvaliduntil, oid
+                        FROM pg_roles
+                        ORDER BY rolname
+                    """)
+                    for r in cur.fetchall():
+                        if not r or not r[0]:
+                            roles_valid = False
+                            continue
+                        roles.append({
+                            "rolname": r[0], "rolsuper": r[1], "rolinherit": r[2],
+                            "rolcreaterole": r[3], "rolcreatedb": r[4],
+                            "rolcanlogin": r[5], "rolreplication": r[6],
+                            "rolbypassrls": r[7], "rolconnlimit": r[8],
+                            "rolvaliduntil": str(r[9]) if r[9] else None,
+                            "oid": r[10] if len(r) > 10 else None,
+                        })
 
                 rows = optional_rows(cur,"""
                     SELECT m.rolname AS member, p.rolname AS roleid, am.admin_option
@@ -99,7 +105,7 @@ class PostgreSQLCollector(BaseCollector):
                     JOIN pg_roles m ON m.oid = am.member
                     JOIN pg_roles p ON p.oid = am.roleid
                     ORDER BY roleid, member
-                """, failures, "pg_auth_members")
+                """, failures, "pg_auth_members") if target.wants_probe("pg_auth_members") else []
                 memberships = [
                     {"member": r[0], "roleid": r[1], "admin_option": r[2]}
                     for r in rows
@@ -114,6 +120,7 @@ class PostgreSQLCollector(BaseCollector):
             probe("pg_auth_members","SELECT * FROM pg_auth_members", memberships,
                   exit_code=1 if failures else 0, stderr="Membership query unavailable" if failures else None),
         ]
+        probes_out = [item for item in probes_out if target.wants_probe(item.probe_key)]
 
         accounts: list[NormalizedAccount] = []
         for r in roles:
@@ -156,6 +163,7 @@ class PostgreSQLCollector(BaseCollector):
                 enabled_status=enabled, interactive_status=InteractiveStatus.non_interactive,
                 last_login=None, last_login_source="pg_stat_activity", account_expires_at=expires,
                 is_shared=False, password_never_expires=valid_until is None,
+                native_id=str(r["oid"]) if r.get("oid") is not None else None,
                 evidence_summary={
                     "superuser": is_super, "can_login": can_login,
                     "replication": can_replicate, "valid_until": valid_until,
@@ -164,5 +172,8 @@ class PostgreSQLCollector(BaseCollector):
                 entitlements=ents,
             ))
 
+        # The pg_roles query raises on failure; reaching here with it planned
+        # means the role list was read, and every row must also have parsed.
         return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts,
-                                warnings=["Metadata query unavailable: " + key for key in sorted(failures)])
+                                warnings=["Metadata query unavailable: " + key for key in sorted(failures)],
+                                account_enumeration_complete=target.wants_probe("pg_roles") and roles_valid and bool(accounts))

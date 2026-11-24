@@ -21,18 +21,27 @@ def test_backend_wrappers_delegate_and_preserve_types(monkeypatch,module,cls,pla
     from adpct_discovery import runtime
     from adpct_discovery.contracts import CollectionResult,NormalizedAccount as SharedAccount,NormalizedEntitlement
     from adpct_discovery.enums import Platform as SharedPlatform,PrincipalType as SharedPrincipal
+    claims={"complete":True}
+    plans=[]
     class Collector:
         def collect_live(self,target,credential):
             assert credential.secret=="transient"
-            shared=CollectionResult(SharedPlatform(platform),[],[SharedAccount("account","live",principal_type=SharedPrincipal.human,password_last_changed=datetime(2020,1,1,tzinfo=UTC),entitlements=[NormalizedEntitlement("role","reader",scope="database")])])
-            # Even a shared result claiming completeness must not authorize
-            # absence-based lifecycle events until Task 3 proves it end to end.
-            shared.account_enumeration_complete=True
+            plans.append(target.selected_probe_keys)
+            shared=CollectionResult(SharedPlatform(platform),[],[SharedAccount("account","live",principal_type=SharedPrincipal.human,password_last_changed=datetime(2020,1,1,tzinfo=UTC),native_id="7",entitlements=[NormalizedEntitlement("role","reader",scope="database")])])
+            # The shared engine's completeness claim is carried, never invented.
+            shared.account_enumeration_complete=claims["complete"]
             return shared
     monkeypatch.setattr(runtime,"collector_for",lambda value:Collector())
-    result=getattr(import_module("app.collectors."+module),cls)().collect_live(Target("a","host",None,None,None,Platform(platform)),Credential("audit","password","transient"))
+    wrapper=getattr(import_module("app.collectors."+module),cls)()
+    result=wrapper.collect_live(Target("a","host",None,None,None,Platform(platform)),Credential("audit","password","transient"))
     assert isinstance(result.accounts[0],NormalizedAccount)
     assert result.accounts[0].principal_type is PrincipalType.human
     assert result.accounts[0].password_last_changed.year==2020
     assert result.accounts[0].entitlements[0].scope=="database"
+    assert result.accounts[0].native_id=="7"
+    assert result.account_enumeration_complete is True
+    claims["complete"]="true"  # anything but a literal True is incomplete
+    narrowed=Target("a","host",None,None,None,Platform(platform),selected_probe_keys=frozenset(wrapper.account_enumeration_probes))
+    result=wrapper.collect_live(narrowed,Credential("audit","password","transient"))
     assert result.account_enumeration_complete is False
+    assert plans==[None,frozenset(wrapper.account_enumeration_probes)]

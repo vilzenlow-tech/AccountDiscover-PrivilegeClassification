@@ -22,3 +22,14 @@ def json_safe(value, secrets=()):
         return value
     if value is None or isinstance(value, (bool, int, float)): return value
     return str(value)
+
+
+def serialize_result(result, secrets=()):
+    """Serialize a CollectionResult for upload.
+
+    ``account_enumeration_complete`` is emitted as a literal boolean: only an
+    explicit True from the collector authorizes absence-based lifecycle events.
+    """
+    safe = json_safe(result, secrets)
+    safe["account_enumeration_complete"] = getattr(result, "account_enumeration_complete", False) is True
+    return safe
