@@ -178,6 +178,46 @@ def _add_account_from_later_incomplete_scan(database_url: str) -> None:
     )
 
 
+def _record_live_events(database_url: str) -> None:
+    """What the lifecycle branch's live recorder wrote after its scans.
+
+    Each scan's events carry the recorder's own timestamp, taken after the
+    accounts were stored, and uuid4 ids that never match the backfill pattern.
+    """
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO account_lifecycle_events ("
+                    "id, account_id, asset_id, asset_id_at_event, asset_hostname_at_event, "
+                    "asset_ip_address_at_event, account_name, auth_source, platform, event_type, "
+                    "detected_at, privilege_classification_at_event, is_privileged_at_event, "
+                    "principal_type_at_event, enabled_status_at_event, risk_at_event, disposition"
+                    ") SELECT "
+                    "gen_random_uuid(), a.id, a.asset_id, a.asset_id, ast.hostname, "
+                    "ast.ip_address, a.account_name, a.auth_source, a.platform, "
+                    "CASE WHEN a.discovered_at = f.first_seen "
+                    "THEN 'baseline'::lifecycle_event_type_enum "
+                    "ELSE 'created'::lifecycle_event_type_enum END, "
+                    "a.discovered_at + interval '2 seconds', a.privilege_classification, "
+                    "a.privilege_classification::text = 'full_admin', a.principal_type, "
+                    "a.enabled_status, "
+                    "CASE WHEN a.privilege_classification::text = 'full_admin' "
+                    "THEN 'high'::event_risk_enum ELSE 'low'::event_risk_enum END, "
+                    "CASE WHEN a.discovered_at = f.first_seen "
+                    "THEN 'not_applicable'::event_disposition_enum "
+                    "ELSE 'pending'::event_disposition_enum END "
+                    "FROM accounts_normalized a "
+                    "JOIN (SELECT asset_id, MIN(discovered_at) AS first_seen "
+                    "FROM accounts_normalized GROUP BY asset_id) f ON f.asset_id = a.asset_id "
+                    "JOIN assets ast ON ast.id = a.asset_id"
+                )
+            )
+    finally:
+        engine.dispose()
+
+
 def build_database(pg_url: str, start: str, seed_backfill_events: int = 0) -> None:
     """Bring the scratch database to ``start`` using that branch's own migrations."""
     if start == "fresh":
@@ -249,6 +289,24 @@ def backfill_event_ids(pg_url: str) -> set[str]:
         engine.dispose()
 
 
+def lifecycle_events(pg_url: str) -> list[tuple]:
+    engine = create_engine(pg_url)
+    try:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT id::text, account_id::text, event_type::text, detected_at, "
+                        "risk_at_event::text, disposition::text "
+                        "FROM account_lifecycle_events ORDER BY id"
+                    )
+                )
+            ]
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("start", ["fresh", "publish_0017", "lifecycle_0016", "lifecycle_0013a"])
 def test_any_starting_database_reaches_head(pg_url, start):
@@ -270,3 +328,20 @@ def test_lifecycle_backfill_rows_survive(pg_url):
     reconcile_and_upgrade(pg_url)
     assert count(pg_url, "account_lifecycle_events") == 355
     assert backfill_event_ids(pg_url) == seeded_ids
+
+
+@pytest.mark.integration
+def test_live_lifecycle_history_without_backfill_rows_gets_no_backfill(pg_url):
+    """Old 0015 ran before any account existed; the live recorder wrote the history."""
+    build_database(pg_url, "lifecycle_0016")
+    _seed_accounts(pg_url, 12)
+    _record_live_events(pg_url)
+    live_events = lifecycle_events(pg_url)
+    assert len(live_events) == 12
+    assert backfill_event_ids(pg_url) == set()
+
+    reconcile_and_upgrade(pg_url)
+
+    assert current_revision(pg_url) == "0021"
+    assert backfill_event_ids(pg_url) == set()
+    assert lifecycle_events(pg_url) == live_events

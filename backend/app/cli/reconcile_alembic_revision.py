@@ -9,7 +9,8 @@ lifecycle branch therefore carries an id that now names a different migration
 Such a database is moved back to 0013, the last revision both lines share.
 ``alembic upgrade head`` then applies 0014-0017 for the first time, and
 0018-0021 skip every object the lifecycle branch already created; 0020 skips
-its backfill when backfill events already exist. No rows are touched here:
+its backfill when account_lifecycle_events already holds any event. No rows
+are touched here:
 only ``alembic_version`` changes.
 
 Run before every upgrade (``make migrate``):

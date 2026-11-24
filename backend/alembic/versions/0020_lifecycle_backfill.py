@@ -12,11 +12,15 @@ scan; no tolerance window is needed.
 Backfilled creations are marked not_reviewed_backfill, never acknowledged:
 labelling unexamined history as reviewed would fabricate assurance.
 
-The backfill runs at most once. A database migrated on the pre-merge lifecycle
-branch already ran it as that branch's 0015, under the same row ids; its
-accounts discovered since then are the live recorder's to describe. So the
-INSERT adds nothing when any backfill-origin event already exists, and it
-never updates or deletes the existing ones.
+The backfill only describes history from before lifecycle tracking began, so
+it runs only against an empty account_lifecycle_events table. Any row there,
+whether backfill-origin or live, means that phase has passed: a database
+migrated on the pre-merge lifecycle branch ran this backfill as that branch's
+0015 (with the same row ids), and the live recorder has described everything
+since. A second backfill beside that history would contradict it. So the
+INSERT adds nothing when the table already holds any event, and it never
+updates or deletes existing ones. Fresh and publish-line databases reach this
+revision with the table 0019 just created, which is empty, so they backfill.
 """
 
 from alembic import op
@@ -100,10 +104,7 @@ def upgrade() -> None:
             GROUP BY asset_id
         ) f ON f.asset_id = a.asset_id
         JOIN assets ast ON ast.id = a.asset_id
-        WHERE NOT EXISTS (
-            SELECT 1 FROM account_lifecycle_events existing
-            WHERE existing.id::text LIKE '{BACKFILL_ID_PATTERN}'
-        )
+        WHERE NOT EXISTS (SELECT 1 FROM account_lifecycle_events)
         ON CONFLICT ON CONSTRAINT uq_lifecycle_event_idempotent DO NOTHING
         """
     )
