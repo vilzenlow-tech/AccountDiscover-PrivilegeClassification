@@ -25,6 +25,7 @@ from app.models.enums import (
 class AIXCollector(BaseCollector):
     platform = Platform.aix
     probes = ("lsuser", "lsgroup", "lsrole", "lsauth", "chuser_account_locked", "last")
+    account_enumeration_probes = ("lsuser",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         lsuser = {
@@ -125,7 +126,7 @@ class AIXCollector(BaseCollector):
                     entitlements=ents,
                 )
             )
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

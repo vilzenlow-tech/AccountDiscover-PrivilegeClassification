@@ -60,7 +60,7 @@ class FakeSession:
                 }
             ])
         if self.calls == 4:
-            return FakeResult({})
+            return FakeResult([])
         return FakeResult({})
 
 
@@ -100,6 +100,65 @@ def test_windows_scanner_requires_credential_material():
 
     with pytest.raises(WindowsScanError, match="requires username and secret"):
         scanner.scan({"hostname": "192.168.7.131", "platform": "windows"}, {})
+
+
+@pytest.mark.parametrize("missing_call", [2, 3, 4])
+def test_windows_scanner_requires_structured_identity_probe_results(missing_call):
+    class PartialSession:
+        def __init__(self):
+            self.calls = 0
+
+        def run_ps(self, script):
+            self.calls += 1
+            payloads = {
+                1: [
+                    {
+                        "Name": "alice",
+                        "SID": "S-1-5-21-1-2-3-1001",
+                        "Enabled": True,
+                    }
+                ],
+                2: {"hostname": "WIN01", "groups": {}, "errors": {}},
+                3: [],
+                4: [],
+            }
+            return FakeResult(None if self.calls == missing_call else payloads.get(self.calls, {}))
+
+    scanner = WindowsScanner(session_factory=lambda **kwargs: PartialSession())
+
+    result = scanner.scan(
+        {"hostname": "WIN01", "platform": "windows"},
+        {"credential": {"username": "Administrator", "secret": "Secret123!"}},
+    )
+
+    assert result["account_enumeration_complete"] is False
+    assert result["full_enumeration"] is False
+
+
+def test_windows_scanner_rejects_empty_object_as_user_enumeration():
+    class EmptyUserSession:
+        def __init__(self):
+            self.calls = 0
+
+        def run_ps(self, script):
+            self.calls += 1
+            payloads = {
+                1: {},
+                2: {"hostname": "WIN01", "groups": {}, "errors": {}},
+                3: [],
+                4: [],
+            }
+            return FakeResult(payloads.get(self.calls, {}))
+
+    scanner = WindowsScanner(session_factory=lambda **kwargs: EmptyUserSession())
+
+    result = scanner.scan(
+        {"hostname": "WIN01", "platform": "windows"},
+        {"credential": {"username": "Administrator", "secret": "Secret123!"}},
+    )
+
+    assert result["account_enumeration_complete"] is False
+    assert result["full_enumeration"] is False
 
 
 def test_net_localgroup_fallback_members_merge_with_local_users():

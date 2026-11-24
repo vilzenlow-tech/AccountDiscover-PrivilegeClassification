@@ -32,6 +32,13 @@ import type {
   TestConnectionResult,
   DashboardMetrics,
   Finding,
+  DispositionRequest,
+  ExpectedAccountFilters,
+  ExpectedAccountRule,
+  ExpectedAccountRuleCreate,
+  LifecycleEvent,
+  LifecycleEventFilters,
+  LifecycleMetrics,
   ManagedRole,
   ManagedUser,
   Page,
@@ -47,6 +54,7 @@ import type {
   ScanProfile,
   ScanProfileRequest,
   ScanTarget,
+  ScheduleCoverage,
   ScheduledScan,
   ScheduledScanRequest,
   Tag,
@@ -102,7 +110,7 @@ const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQue
 export const api = createApi({
   reducerPath: 'api',
   baseQuery: baseQueryWithReauth,
-  tagTypes: ['Scans', 'Scan', 'Assets', 'Accounts', 'Profiles', 'Tags', 'Connectors', 'Credentials', 'Dashboard', 'Findings', 'Policies', 'Users'],
+  tagTypes: ['Scans', 'Scan', 'Assets', 'Accounts', 'Profiles', 'Tags', 'Connectors', 'Credentials', 'Dashboard', 'Findings', 'Policies', 'Users', 'Lifecycle', 'ExpectedAccounts', 'Schedules'],
   endpoints: (build) => ({
     getAppStatus: build.query<AppStatus, void>({
       query: () => '/status',
@@ -414,38 +422,83 @@ export const api = createApi({
       query: (params) => ({ url: '/audit', params: params ?? { limit: 200 } }),
     }),
 
+    // ── Account lifecycle ──
+    getLifecycleEvents: build.query<Page<LifecycleEvent>, LifecycleEventFilters | void>({
+      query: (params) => ({ url: '/lifecycle/events', params: params ?? { limit: 50 } }),
+      providesTags: ['Lifecycle'],
+    }),
+    getLifecycleMetrics: build.query<LifecycleMetrics, { window_days?: number } | void>({
+      query: (params) => ({ url: '/lifecycle/metrics', params: params ?? {} }),
+      providesTags: ['Lifecycle'],
+    }),
+    setDisposition: build.mutation<LifecycleEvent, { id: string; body: DispositionRequest }>({
+      query: ({ id, body }) => ({
+        url: `/lifecycle/events/${id}/disposition`,
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: ['Lifecycle', 'Dashboard'],
+    }),
+    setDispositionBulk: build.mutation<
+      { updated: number },
+      DispositionRequest & { event_ids: string[] }
+    >({
+      query: (body) => ({ url: '/lifecycle/events/disposition-bulk', method: 'POST', body }),
+      invalidatesTags: ['Lifecycle', 'Dashboard'],
+    }),
+    getExpectedAccounts: build.query<Page<ExpectedAccountRule>, ExpectedAccountFilters | void>({
+      query: (params) => ({ url: '/expected-accounts', params: params ?? { limit: 50 } }),
+      providesTags: ['ExpectedAccounts'],
+    }),
+    createExpectedAccount: build.mutation<ExpectedAccountRule, ExpectedAccountRuleCreate>({
+      query: (body) => ({ url: '/expected-accounts', method: 'POST', body }),
+      invalidatesTags: ['ExpectedAccounts', 'Lifecycle'],
+    }),
+    deactivateExpectedAccount: build.mutation<void, string>({
+      query: (id) => ({ url: `/expected-accounts/${id}`, method: 'DELETE' }),
+      invalidatesTags: ['ExpectedAccounts'],
+    }),
+
     // ── Settings: scan profiles + schedules ──
     seedScanProfiles: build.mutation<{ created: string[]; message: string }, void>({
       query: () => ({ url: '/scan-profiles/seed-defaults', method: 'POST' }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     createScanProfile: build.mutation<ScanProfile, ScanProfileRequest>({
       query: (body) => ({ url: '/scan-profiles', method: 'POST', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     updateScanProfile: build.mutation<ScanProfile, { id: string; body: ScanProfileRequest }>({
       query: ({ id, body }) => ({ url: `/scan-profiles/${id}`, method: 'PUT', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     deleteScanProfile: build.mutation<unknown, string>({
       query: (id) => ({ url: `/scan-profiles/${id}`, method: 'DELETE' }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Profiles', 'Schedules'],
     }),
     getSchedules: build.query<Page<ScheduledScan>, void>({
       query: () => ({ url: '/schedules', params: { limit: 200 } }),
-      providesTags: ['Profiles'],
+      providesTags: ['Schedules'],
+    }),
+    getScheduleCoverage: build.query<ScheduleCoverage, void>({
+      query: () => '/schedules/coverage',
+      providesTags: ['Schedules'],
+    }),
+    enableDefaultSchedule: build.mutation<unknown, void>({
+      query: () => ({ url: '/schedules/enable-default', method: 'POST' }),
+      invalidatesTags: ['Schedules', 'Profiles', 'Lifecycle', 'Dashboard'],
     }),
     createSchedule: build.mutation<ScheduledScan, ScheduledScanRequest>({
       query: (body) => ({ url: '/schedules', method: 'POST', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
     }),
     updateSchedule: build.mutation<ScheduledScan, { id: string; body: ScheduledScanRequest }>({
       query: ({ id, body }) => ({ url: `/schedules/${id}`, method: 'PUT', body }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
     }),
     deleteSchedule: build.mutation<unknown, string>({
       query: (id) => ({ url: `/schedules/${id}`, method: 'DELETE' }),
-      invalidatesTags: ['Profiles'],
+      invalidatesTags: ['Schedules', 'Lifecycle', 'Dashboard'],
     }),
   }),
 })
@@ -517,11 +570,20 @@ export const {
   useGetAgentLogsQuery,
   useCreateEnrollmentTokenMutation,
   useGetAuditLogQuery,
+  useGetLifecycleEventsQuery,
+  useGetLifecycleMetricsQuery,
+  useSetDispositionMutation,
+  useSetDispositionBulkMutation,
+  useGetExpectedAccountsQuery,
+  useCreateExpectedAccountMutation,
+  useDeactivateExpectedAccountMutation,
   useSeedScanProfilesMutation,
   useCreateScanProfileMutation,
   useUpdateScanProfileMutation,
   useDeleteScanProfileMutation,
   useGetSchedulesQuery,
+  useGetScheduleCoverageQuery,
+  useEnableDefaultScheduleMutation,
   useCreateScheduleMutation,
   useUpdateScheduleMutation,
   useDeleteScheduleMutation,

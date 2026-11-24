@@ -1,10 +1,17 @@
 import { useNavigate } from 'react-router-dom'
-import { useGetConnectorAgentsQuery, useGetConnectorsQuery, useGetDashboardMetricsQuery, useGetScansQuery } from '../api/apiSlice'
+import {
+  useGetConnectorAgentsQuery,
+  useGetConnectorsQuery,
+  useGetDashboardMetricsQuery,
+  useGetLifecycleMetricsQuery,
+  useGetScansQuery,
+} from '../api/apiSlice'
 import type { Connector, ConnectorAgent, ScanJob } from '../api/types'
 import {
   Badge, DataPanel, DataTable, ErrorState, LoadingPanel, MetricTile, PageFrame, StatusBadge,
   UnavailableState, apiErrorMessage, cx, type Column,
 } from '../components/ui'
+import { lifecycleDeepLink } from './lifecycle/lifecycleDeepLink'
 import { scanProgress } from './scans/ScansList'
 
 const num = (n: number) => n.toLocaleString('en-US')
@@ -57,6 +64,10 @@ function classInfo(classification: string) {
 export default function Dashboard() {
   const navigate = useNavigate()
   const { data, isLoading, isError, error, refetch } = useGetDashboardMetricsQuery()
+  const lifecycle = useGetLifecycleMetricsQuery(
+    { window_days: 30 },
+    { refetchOnMountOrArgChange: true },
+  )
   const scansQ = useGetScansQuery({ limit: 8 })
   const connectorsQ = useGetConnectorsQuery()
   const agentsQ = useGetConnectorAgentsQuery()
@@ -104,19 +115,72 @@ export default function Dashboard() {
     { key: 'heartbeat', header: 'Last heartbeat', className: 'whitespace-nowrap text-right', render: (row) => 'last_heartbeat_at' in row ? <span className="font-mono text-xs text-slate-500">{fmt(row.last_heartbeat_at)}</span> : <span className="text-xs text-slate-400">Direct connector</span> },
   ]
   const connectorRows: Array<Connector | ConnectorAgent> = [...agents, ...connectors].slice(0, 8)
+  const lifecycleCoverage = lifecycle.data?.coverage
+  const lifecycleFailed = Boolean(lifecycle.isError || lifecycle.error)
+  const lifecycleLoading = !lifecycleFailed && Boolean(lifecycle.isLoading)
+  const lifecycleRefreshing = !lifecycleFailed && !lifecycleLoading && Boolean(lifecycle.isFetching)
+  const lifecycleMissingCoverage = !lifecycleFailed && !lifecycleLoading && !lifecycleRefreshing
+    && Boolean(!lifecycle.data || !lifecycleCoverage)
+  const lifecycleEmptyEstate = !lifecycleFailed && !lifecycleLoading && !lifecycleRefreshing
+    && !lifecycleMissingCoverage && lifecycleCoverage!.assets_total === 0
+  const lifecycleReady = !lifecycleFailed && !lifecycleLoading && !lifecycleRefreshing
+    && !lifecycleMissingCoverage && !lifecycleEmptyEstate
+  const lifecycleUnavailableDetail = lifecycleFailed
+    ? `Lifecycle metrics unavailable · ${lifecycle.error ? apiErrorMessage(lifecycle.error) : 'Current refresh failed.'}`
+    : lifecycleLoading
+      ? 'Lifecycle metrics and current freshness are loading.'
+      : lifecycleRefreshing
+        ? 'Lifecycle metrics are refreshing; values are withheld until current freshness is confirmed.'
+        : lifecycleEmptyEstate
+          ? 'No eligible assets are available for current freshness assessment.'
+          : 'Lifecycle metrics unavailable · current freshness was not returned.'
+  const freshnessDetail = lifecycleReady
+    ? `Current freshness ${lifecycleCoverage!.coverage_pct}% · ${lifecycleCoverage!.assets_stale} assets stale`
+    : lifecycleUnavailableDetail
+  const lifecycleUnavailableTone = lifecycleFailed ? 'red' : 'amber'
+  const coverageIsFullyFresh = lifecycleReady
+    && lifecycleCoverage!.coverage_pct === 100
+    && lifecycleCoverage!.assets_stale === 0
+    && lifecycleCoverage!.assets_never_scanned === 0
+    && lifecycleCoverage!.assets_in_sla === lifecycleCoverage!.assets_total
+  const pendingTone = !lifecycleReady
+    ? lifecycleUnavailableTone
+    : lifecycle.data!.totals.pending_privileged > 0
+      ? 'red'
+      : coverageIsFullyFresh
+        ? 'green'
+        : 'amber'
 
   return (
     <PageFrame
       {...frame}
       subtitle={`${num(data.total_assets)} onboarded assets · ${num(data.total_accounts)} discovered accounts · last scan ${fmt(data.last_scan_at)}`}
     >
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <MetricTile label="Privileged accounts" value={data.privileged_accounts} detail="Admin, root or high-impact" />
         <MetricTile label="Dormant privileged" value={data.dormant_privileged} detail="Privileged and inactive" tone={data.dormant_privileged ? 'red' : 'slate'} />
         <MetricTile label="Shared privileged" value={data.shared_privileged} detail="Shared admin identities" tone={data.shared_privileged ? 'amber' : 'slate'} />
         <MetricTile label="Newly privileged" value={data.newly_privileged_last_7d} detail="Escalations in the last 7 days" />
         <MetricTile label="Needs review" value={data.unknown_review_required} detail="Insufficient evidence to classify" tone={data.unknown_review_required ? 'amber' : 'slate'} />
         <MetricTile label="Failed or partial scans" value={failedScans} detail="In the last 8 scans" tone={failedScans ? 'red' : 'slate'} />
+        <MetricTile
+          label="Pending PID reviews"
+          value={lifecycleReady ? lifecycle.data!.totals.pending_privileged : '—'}
+          detail={freshnessDetail}
+          tone={pendingTone}
+          to={lifecycleDeepLink({ disposition: 'pending', privilegedOnly: true })}
+          drillLabel="Review unreviewed privileged accounts"
+        />
+        <MetricTile
+          label="New accounts (30d)"
+          value={lifecycleReady ? lifecycle.data!.totals.created : '—'}
+          detail={lifecycleReady
+            ? `${lifecycle.data!.totals.created_privileged} privileged · ${lifecycle.data!.totals.created_normal} normal · ${freshnessDetail.toLocaleLowerCase()}`
+            : lifecycleUnavailableDetail}
+          tone={lifecycleReady ? 'blue' : lifecycleUnavailableTone}
+          to={lifecycleDeepLink({ eventType: 'created', disposition: '' })}
+          drillLabel="View newly discovered accounts"
+        />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-3">

@@ -2,6 +2,7 @@ import type React from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import { useGetAppStatusQuery, useGetDashboardMetricsQuery } from '../api/apiSlice'
 import { permissionsForRoles, type Permission } from '../app/rbac'
+import { navItemMatchesPath } from './navMatching'
 import { cx } from './ui'
 
 export type NavItem = { to: string; label: string; permission?: Permission }
@@ -22,6 +23,8 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Governance',
     items: [
       { to: '/password-policy', label: 'Password policy' },
+      { to: '/lifecycle', label: 'Account lifecycle' },
+      { to: '/expected-accounts', label: 'Expected accounts', permission: 'expected_accounts:view' },
       { to: '/connectors', label: 'Connectors and agents' },
       { to: '/tags', label: 'Tags and applications' },
     ],
@@ -30,6 +33,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Assurance',
     items: [
       { to: '/reports', label: 'Reports and exports' },
+      { to: '/report-schedules', label: 'Scheduled reports', permission: 'reports:view' },
       { to: '/audit', label: 'Audit log' },
       { to: '/users', label: 'User management', permission: 'user:manage' },
       { to: '/authentication', label: 'Authentication', permission: 'settings:manage' },
@@ -79,9 +83,8 @@ export function AppShell({
     ...group,
     items: group.items.filter((item) => !item.permission || permissions.has(item.permission)),
   })).filter((group) => group.items.length)
-  const current = NAV_GROUPS.flatMap((g) => g.items).find((i) =>
-    i.to === '/' ? location.pathname === '/' : location.pathname.startsWith(i.to),
-  )
+  const current = NAV_GROUPS.flatMap((g) => g.items)
+    .find((item) => navItemMatchesPath(item.to, location.pathname))
 
   return (
     <div className="min-h-screen bg-[var(--page)] text-slate-950">

@@ -4,31 +4,19 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func
+from sqlalchemy import exists, func
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from sqlalchemy import exists
-
 from app.models.account import Account
 from app.models.asset import Asset
-from app.models.enums import PrivilegeClass
+from app.models.enums import PRIVILEGED_CLASSES, PrivilegeClass
 from app.models.finding import FindingReviewState, PrivilegeFinding
 from app.models.job import DiscoveryJob
 from app.schemas.scan import DashboardMetrics
 from app.security import Principal, get_current_principal
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
-
-PRIVILEGED_CLASSES = [
-    PrivilegeClass.full_admin,
-    PrivilegeClass.admin_equivalent,
-    PrivilegeClass.operator_high_impact,
-    PrivilegeClass.delegated_admin,
-    PrivilegeClass.privileged_service,
-    PrivilegeClass.dormant_privileged,
-]
-
 
 @router.get("/metrics", response_model=DashboardMetrics)
 def get_metrics(db: Session = Depends(get_db), _: Principal = Depends(get_current_principal)):

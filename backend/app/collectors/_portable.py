@@ -38,6 +38,10 @@ def collect_live(target, credential, *, source_type=None):
         return value
 
     result = convert(collected)
+    # The shared live engine does not yet prove complete account enumeration
+    # (exit status + full parse of the enumeration probe). Until it does, a
+    # delegated live result must never authorize absence-based lifecycle events.
+    result.account_enumeration_complete = False
     basic_linux = target.platform.value in runtime.LINUX and target.options.get("scan_type") == "basic_discovery"
     required = {"getent_passwd", "getent_group"} if basic_linux else runtime.REQUIRED[target.platform.value]
     good = {probe.probe_key for probe in result.probes if probe.exit_code == 0}

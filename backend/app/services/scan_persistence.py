@@ -21,7 +21,6 @@ from app.models.enums import (
     PrivilegeClass,
 )
 from app.models.finding import PrivilegeFinding
-from app.models.notification import Notification
 from app.models.rule import ClassificationRule
 from app.rules_engine.engine import RuleEvaluationResult, RulesEngine, RuleSpec
 from app.services.activity import compute_activity_status
@@ -96,6 +95,11 @@ def _upsert_accounts(
                 discovered_at=now,
             )
             db.add(acc)
+        preserve_live_lifecycle = bool(
+            existing
+            and _collector_mode == "mock"
+            and existing.collection_mode != "mock"
+        )
 
         previous = {column.name: getattr(acc, column.name) for column in Account.__table__.columns} if existing and not result.entitlements_complete else {}
         acc.source_type = na.source_type
@@ -113,7 +117,9 @@ def _upsert_accounts(
         acc.account_expires_at = na.account_expires_at
         acc.platform_created_at = na.platform_created_at
         acc.never_logged_in = na.never_logged_in
-        acc.collection_mode = _collector_mode
+        if not preserve_live_lifecycle:
+            acc.collection_mode = _collector_mode
+            acc.native_id = na.native_id
         acc.activity_status = compute_activity_status(na.last_login, na.never_logged_in)
         acc.owner = na.owner
         acc.evidence_summary = na.evidence_summary
@@ -237,8 +243,6 @@ def _evaluate_and_write_findings(
     ]
     engine = RulesEngine(rule_specs)
     now = datetime.now(UTC)
-    new_privs = []
-    high_classes = {PrivilegeClass.full_admin, PrivilegeClass.admin_equivalent, PrivilegeClass.dormant_privileged}
 
     for acc, na in zip(accounts, normalized):
         # Use the collector's NormalizedAccount directly — it carries the
@@ -255,8 +259,6 @@ def _evaluate_and_write_findings(
         if not partial or result.matches:
             acc.privilege_confidence = max(previous_confidence, result.winning_confidence) if partial else result.winning_confidence
             acc.risk_score = max(previous_risk, result.risk_score) if partial else result.risk_score
-        if acc.privilege_classification in high_classes and (not partial or previous_class not in high_classes):
-            new_privs.append(acc)
         db.flush()
 
         # Determine the single winning match by highest severity then confidence.
@@ -299,19 +301,6 @@ def _evaluate_and_write_findings(
                 evaluated_at=now,
             )
             db.add(finding)
-        db.flush()
-
-    # Notifications for newly discovered high-severity accounts.
-    if new_privs:
-        db.add(
-            Notification(
-                kind="new_privileged_accounts",
-                severity="high",
-                title=f"{len(new_privs)} privileged account(s) found on {asset.hostname}",
-                body=f"Job {job_id}: accounts: {[a.account_name for a in new_privs[:10]]}",
-                context={"job_id": str(job_id), "asset_id": str(asset.id)},
-            )
-        )
         db.flush()
 
 

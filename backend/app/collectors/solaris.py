@@ -36,6 +36,7 @@ class SolarisCollector(BaseCollector):
         "prof_attr",
         "lastlog",
     )
+    account_enumeration_probes = ("getent_passwd",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         passwd_raw = [
@@ -225,7 +226,7 @@ class SolarisCollector(BaseCollector):
                 )
             )
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

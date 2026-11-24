@@ -4,6 +4,13 @@ from app.models.account import (
     AccountEntitlement,
     DiscoveryResultRaw,
 )
+from app.models.account_lifecycle import (  # noqa: F401
+    AccountLifecycleEvent,
+    ExpectedAccountRule,
+    LifecycleAccountState,
+    LifecycleAssetState,
+    LifecycleObservation,
+)
 from app.models.asset import Asset, AssetGroup, asset_group_members
 from app.models.audit import AuditLog
 from app.models.authentication import (
@@ -34,6 +41,7 @@ from app.models.job import (
     ScheduledScan,
 )
 from app.models.notification import Notification
+from app.models.report_schedule import ReportRun, ReportSchedule
 from app.models.rule import ClassificationRule
 from app.models.tag import AssetTag, Tag  # must precede asset (adds Asset.tag_assignments)
 from app.models.user import Role, User, user_roles
@@ -58,6 +66,8 @@ __all__ = [
     "ScanBlackoutWindow",
     "BulkImportJob",
     "Notification",
+    "ReportRun",
+    "ReportSchedule",
     "ClassificationRule",
     "Role",
     "User",
@@ -76,4 +86,9 @@ __all__ = [
     "AuthenticationChallenge",
     "Passkey",
     "AuthenticationActivity",
+    "AccountLifecycleEvent",
+    "ExpectedAccountRule",
+    "LifecycleAccountState",
+    "LifecycleAssetState",
+    "LifecycleObservation",
 ]

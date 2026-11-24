@@ -37,15 +37,16 @@ HIGH_RISK_SERVER_ROLES = {
 class MSSQLCollector(BaseCollector):
     platform = Platform.mssql
     probes = ("server_logins", "server_roles", "server_role_members", "databases", "db_users_roles")
+    account_enumeration_probes = ("server_logins",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         server_logins = [
-            {"name": "sa", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "CORP\\sqladmin", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "app_user", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "AppDB"},
-            {"name": "monitoring", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "legacy_login", "type": "SQL_LOGIN", "is_disabled": True, "default_db": "master"},
-            {"name": "CORP\\svc_backup", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "sa", "sid_hex": "0x01", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "CORP\\sqladmin", "sid_hex": "0x02", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "app_user", "sid_hex": "0x03", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "AppDB"},
+            {"name": "monitoring", "sid_hex": "0x04", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "legacy_login", "sid_hex": "0x05", "type": "SQL_LOGIN", "is_disabled": True, "default_db": "master"},
+            {"name": "CORP\\svc_backup", "sid_hex": "0x06", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
         ]
         server_role_members = {
             "sysadmin": ["sa", "CORP\\sqladmin"],
@@ -65,11 +66,12 @@ class MSSQLCollector(BaseCollector):
                 "db_owner": ["CORP\\sqladmin"],
             },
         }
-
         probes_out = [
             probe(
                 "server_logins",
-                "SELECT name, type_desc AS type, is_disabled, default_database_name FROM sys.server_principals WHERE type IN ('S','U','G')",
+                "SELECT name, type_desc AS type, is_disabled, default_database_name, "
+                "CONVERT(varchar(85), sid, 1) AS sid_hex "
+                "FROM sys.server_principals WHERE type IN ('S','U','G')",
                 server_logins,
             ),
             probe(
@@ -88,7 +90,6 @@ class MSSQLCollector(BaseCollector):
                 db_roles,
             ),
         ]
-
         accounts: list[NormalizedAccount] = []
         for login in server_logins:
             name = login["name"]
@@ -118,7 +119,6 @@ class MSSQLCollector(BaseCollector):
                                 attributes={"high_risk": role in HIGH_RISK_DB_ROLES},
                             )
                         )
-
             auth = AuthSource.ad if "\\" in name else AuthSource.db_native
             accounts.append(
                 NormalizedAccount(
@@ -136,6 +136,7 @@ class MSSQLCollector(BaseCollector):
                     interactive_status=InteractiveStatus.interactive,
                     last_login=last_login_days_ago(f"{target.hostname}:{name}"),
                     last_login_source="sys.dm_exec_sessions / sys.server_principals.last_login_date",
+                    native_id=login.get("sid_hex") or None,
                     evidence_summary={
                         "login_type": login["type"],
                         "default_db": login["default_db"],
@@ -146,7 +147,7 @@ class MSSQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MSSQLCollector._collect_policy_mock(target, server_logins)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

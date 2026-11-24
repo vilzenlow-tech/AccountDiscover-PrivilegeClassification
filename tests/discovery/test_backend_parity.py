@@ -24,10 +24,15 @@ def test_backend_wrappers_delegate_and_preserve_types(monkeypatch,module,cls,pla
     class Collector:
         def collect_live(self,target,credential):
             assert credential.secret=="transient"
-            return CollectionResult(SharedPlatform(platform),[],[SharedAccount("account","live",principal_type=SharedPrincipal.human,password_last_changed=datetime(2020,1,1,tzinfo=UTC),entitlements=[NormalizedEntitlement("role","reader",scope="database")])])
+            shared=CollectionResult(SharedPlatform(platform),[],[SharedAccount("account","live",principal_type=SharedPrincipal.human,password_last_changed=datetime(2020,1,1,tzinfo=UTC),entitlements=[NormalizedEntitlement("role","reader",scope="database")])])
+            # Even a shared result claiming completeness must not authorize
+            # absence-based lifecycle events until Task 3 proves it end to end.
+            shared.account_enumeration_complete=True
+            return shared
     monkeypatch.setattr(runtime,"collector_for",lambda value:Collector())
     result=getattr(import_module("app.collectors."+module),cls)().collect_live(Target("a","host",None,None,None,Platform(platform)),Credential("audit","password","transient"))
     assert isinstance(result.accounts[0],NormalizedAccount)
     assert result.accounts[0].principal_type is PrincipalType.human
     assert result.accounts[0].password_last_changed.year==2020
     assert result.accounts[0].entitlements[0].scope=="database"
+    assert result.account_enumeration_complete is False

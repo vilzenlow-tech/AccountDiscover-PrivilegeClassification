@@ -47,6 +47,7 @@ class RedisCollector(BaseCollector):
     platform = Platform.redis
 
     probes = ("acl_list", "acl_whoami", "info_server", "config_requirepass")
+    account_enumeration_probes = ("acl_list",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         acl_list = [
@@ -73,7 +74,7 @@ class RedisCollector(BaseCollector):
         ]
 
         accounts = _parse_acl_list(acl_list, source=target.hostname)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

@@ -10,14 +10,16 @@ import app.models  # noqa: F401
 from app.collectors.base import CollectionResult, NormalizedAccount, NormalizedEntitlement, ProbeResult
 from app.db import Base
 from app.models.account import Account, AccountEntitlement, DiscoveryResultRaw
+from app.models.account_lifecycle import AccountLifecycleEvent
 from app.models.asset import Asset
-from app.models.enums import AuthSource, EnabledStatus, JobStatus, Platform, PrincipalType, PrivilegeClass
+from app.models.enums import (AuthSource, EnabledStatus, EventDisposition, JobStatus, LifecycleEventType,
+    Platform, PrincipalType, PrivilegeClass)
 from app.models.finding import PrivilegeFinding
 from app.models.job import DiscoveryJob, DiscoveryJobTarget
 from app.models.notification import Notification
 from app.models.password_policy import AccountPolicyException, PasswordPolicyFinding
 from app.models.rule import ClassificationRule
-from app.services import scan_service
+from app.services import scan_persistence, scan_service
 
 
 @pytest.fixture
@@ -62,15 +64,17 @@ def observation(name="established", kind="operator", **kwargs):
         last_login=datetime.now(UTC), entitlements=[NormalizedEntitlement(kind, "observed")], **kwargs)
 
 
-def run(db, target, monkeypatch, accounts, complete=False):
+def run(db, target, monkeypatch, accounts, complete=False, enumeration_complete=False):
     probe = ProbeResult("observed", "read metadata", 0, None, {}, 0, datetime.now(UTC))
     result = CollectionResult(target.platform, [probe], accounts)
     # Assignment keeps the regression executable before the new dataclass field exists.
     result.entitlements_complete = complete
+    result.account_enumeration_complete = enumeration_complete
     def collect(spec, credential):
         assert spec.options["scan_type"] == target.job.scope["scan_type"]
         return result
-    monkeypatch.setattr(scan_service, "get_collector", lambda platform: SimpleNamespace(collect=collect))
+    collector = SimpleNamespace(collect=collect, account_enumeration_probes=("observed",))
+    monkeypatch.setattr(scan_service, "get_collector", lambda platform: collector)
     monkeypatch.setattr(scan_service, "_resolve_credential", lambda *args: None)
     monkeypatch.setattr(scan_service, "_get_connector_options", lambda *args: {"scan_type": "also-wrong"})
     scan_service.run_target(db, target.id)
@@ -98,7 +102,7 @@ def test_partial_preserves_grants_fields_winners_and_hygiene(db, monkeypatch):
     assert db.query(Notification).count() == 0
 
 
-def test_partial_still_classifies_notifies_new_admin_and_updates_accounts(db, monkeypatch):
+def test_partial_still_classifies_new_admin_and_updates_accounts_without_ungated_alert(db, monkeypatch):
     asset, job, target = setup(db)
     old = old_account(db, asset)
     run(db, target, monkeypatch, [observation(enabled_status=EnabledStatus.locked),
@@ -108,7 +112,33 @@ def test_partial_still_classifies_notifies_new_admin_and_updates_accounts(db, mo
     new = db.query(Account).filter_by(account_name="new-admin").one()
     assert new.privilege_classification == PrivilegeClass.full_admin
     assert db.query(PrivilegeFinding).filter_by(account_id=new.id, is_winning=True).one().classification == PrivilegeClass.full_admin
-    assert "new-admin" in db.query(Notification).one().body
+    # New-admin alerts come only from the gated lifecycle path (live scans after a
+    # baseline); this mock-mode first scan must not raise the legacy ungated alert.
+    assert db.query(Notification).count() == 0
+
+
+def test_live_partial_scan_after_baseline_alerts_once_on_new_privileged_account(db, monkeypatch):
+    live = SimpleNamespace(collector_mode="live")
+    monkeypatch.setattr(scan_service, "get_settings", lambda: live)
+    monkeypatch.setattr(scan_persistence, "get_settings", lambda: live)
+    asset, job, target = setup(db)
+    # A complete, authoritative live scan establishes the lifecycle baseline quietly.
+    run(db, target, monkeypatch, [observation()], complete=True, enumeration_complete=True)
+    assert target.status == JobStatus.success
+    assert db.query(Notification).count() == 0
+
+    second = DiscoveryJobTarget(job_id=job.id, asset_id=asset.id, platform=asset.platform)
+    db.add(second)
+    db.flush()
+    # Partial entitlements and incomplete enumeration: creations are still reported.
+    run(db, second, monkeypatch, [observation(), observation("new-admin", "admin")])
+    assert second.status == JobStatus.partial_success
+    assert second.stats["lifecycle_status"] == "success"
+    alert = db.query(Notification).one()
+    assert alert.kind == "lifecycle.privileged_account_created"
+    assert alert.context["account_name"] == "new-admin"
+    created = db.query(AccountLifecycleEvent).filter_by(event_type=LifecycleEventType.created).one()
+    assert (created.account_name, created.disposition) == ("new-admin", EventDisposition.pending)
 
 
 def test_partial_preserves_false_defaults_but_accepts_numeric_zero_evidence(db, monkeypatch):

@@ -43,6 +43,7 @@ def _classify_mysql_principal(username: str) -> PrincipalType:
 class MySQLCollector(BaseCollector):
     platform = Platform.mysql
     probes = ("mysql_users", "mysql_grants", "mysql_roles", "mysql_locked")
+    account_enumeration_probes = ("mysql_users",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:
@@ -217,7 +218,7 @@ class MySQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MySQLCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

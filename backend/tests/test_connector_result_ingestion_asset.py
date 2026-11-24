@@ -11,7 +11,7 @@ import app.models  # noqa: F401 - register mapped tables
 from app.db import Base
 from app.models.asset import Asset
 from app.models.enums import Platform
-from app.services.connector_result_ingestion import _upsert_asset
+from app.services.connector_result_ingestion import _claim_connector_targets, _upsert_asset
 
 
 def test_agent_result_uses_asset_id_when_hostname_is_ambiguous():
@@ -23,10 +23,13 @@ def test_agent_result_uses_asset_id_when_hostname_is_ambiguous():
         db.add_all([first, rhel])
         db.flush()
 
-        chosen = _upsert_asset(db, {
+        # Resolution and payload application are split so the payload is only
+        # applied to the claimed (row-locked) asset; exercise the claim path.
+        [(_, chosen)] = _claim_connector_targets(db, [{
+            "status": "success",
             "asset_id": str(rhel.id), "hostname": "192.168.7.130",
             "ip_address": "192.168.7.130", "platform": "rhel",
-        })
+        }])
 
         assert chosen.id == rhel.id
         assert chosen.connection_type == "connector_agent"

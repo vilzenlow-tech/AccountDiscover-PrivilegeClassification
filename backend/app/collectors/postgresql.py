@@ -49,20 +49,21 @@ class PostgreSQLCollector(BaseCollector):
     platform = Platform.postgresql
 
     probes = ("pg_roles", "pg_auth_members", "pg_shadow")
+    account_enumeration_probes = ("pg_roles",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname
         dbname = target.instance or "postgres"
 
         roles = [
-            {"rolname": "postgres",      "rolsuper": True,  "rolcreaterole": True,  "rolcreatedb": True,  "rolcanlogin": True,  "rolreplication": True,  "rolvaliduntil": None},
-            {"rolname": "app_owner",     "rolsuper": False, "rolcreaterole": False, "rolcreatedb": True,  "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "app_readonly",  "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "app_writer",    "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "replicator",    "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": True,  "rolvaliduntil": None},
-            {"rolname": "audit_viewer",  "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True,  "rolreplication": False, "rolvaliduntil": None},
-            {"rolname": "legacy_super",  "rolsuper": True,  "rolcreaterole": True,  "rolcreatedb": True,  "rolcanlogin": True,  "rolreplication": True,  "rolvaliduntil": "2025-01-01"},
-            {"rolname": "report_group",  "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": False, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 10, "rolname": "postgres", "rolsuper": True, "rolcreaterole": True, "rolcreatedb": True, "rolcanlogin": True, "rolreplication": True, "rolvaliduntil": None},
+            {"oid": 11, "rolname": "app_owner", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": True, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 12, "rolname": "app_readonly", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 13, "rolname": "app_writer", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 14, "rolname": "replicator", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": True, "rolvaliduntil": None},
+            {"oid": 15, "rolname": "audit_viewer", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": True, "rolreplication": False, "rolvaliduntil": None},
+            {"oid": 16, "rolname": "legacy_super", "rolsuper": True, "rolcreaterole": True, "rolcreatedb": True, "rolcanlogin": True, "rolreplication": True, "rolvaliduntil": "2025-01-01"},
+            {"oid": 17, "rolname": "report_group", "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False, "rolcanlogin": False, "rolreplication": False, "rolvaliduntil": None},
         ]
         memberships = [
             {"member": "app_owner",    "roleid": "pg_read_all_data"},
@@ -140,6 +141,7 @@ class PostgreSQLCollector(BaseCollector):
                 last_login=last_login, last_login_source="pg_stat_activity",
                 is_shared=False,
                 password_never_expires=valid_until is None,
+                native_id=str(r["oid"]) if r.get("oid") is not None else None,
                 evidence_summary={
                     "superuser": is_super, "can_login": can_login,
                     "replication": can_replicate, "valid_until": valid_until,
@@ -148,7 +150,7 @@ class PostgreSQLCollector(BaseCollector):
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

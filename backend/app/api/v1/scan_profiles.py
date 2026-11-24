@@ -11,12 +11,12 @@ from app.models.job import ScanProfile
 from app.schemas.common import Page
 from app.schemas.scan import ScanProfileIn, ScanProfileOut
 from app.security import Principal, get_current_principal, require_roles
+from app.services.scan_profile_defaults import CANONICAL_DETECTION_PROFILES
 
 router = APIRouter(prefix="/scan-profiles", tags=["scan-profiles"])
 
 _DEFAULTS = [
-    # ── Catch-all ─────────────────────────────────────────────────────────────
-    {"name": "Full Scan",           "description": "All enabled assets across all platforms",                                           "platforms": [],                                                              "mode": "safe"},
+    *CANONICAL_DETECTION_PROFILES,
     # ── OS groups ─────────────────────────────────────────────────────────────
     {"name": "OS Scan",             "description": "All operating systems (no databases): Linux, Unix, Windows",                        "platforms": ["rhel","centos","ubuntu","sles","solaris","aix","hpux","windows"], "mode": "safe"},
     {"name": "Unix / Linux Scan",   "description": "All SSH-based Unix/Linux: RHEL, CentOS, Ubuntu, SLES, Solaris, AIX, HP-UX",        "platforms": ["rhel","centos","ubuntu","sles","solaris","aix","hpux"],         "mode": "safe"},
@@ -115,6 +115,7 @@ def seed_defaults(
             p = ScanProfile(
                 name=d["name"], description=d["description"],
                 platforms=d["platforms"], mode=ScanMode(d["mode"]),
+                probe_selection=d.get("probe_selection"),
                 target_scope={"all_enabled": True},
                 timeout_seconds=300, retry_count=1, concurrency_limit=10, throttle_ms=0,
                 credential_strategy="asset",

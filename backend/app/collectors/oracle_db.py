@@ -58,22 +58,23 @@ class OracleDBCollector(BaseCollector):
     platform = Platform.oracle_db
 
     probes = ("dba_users", "dba_sys_privs", "dba_role_privs", "dba_profiles")
+    account_enumeration_probes = ("dba_users",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         host = target.hostname
         instance = target.instance or "ORCL"
 
         users = [
-            {"username": "SYS",          "status": "OPEN",   "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
-            {"username": "SYSTEM",        "status": "OPEN",   "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
-            {"username": "DBSNMP",        "status": "OPEN",   "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
-            {"username": "APP_OWNER",     "status": "OPEN",   "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-24"},
-            {"username": "APP_RO",        "status": "OPEN",   "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-25"},
-            {"username": "APP_BATCH",     "status": "OPEN",   "profile": "APP_PROFILE", "created": "2022-03-10", "last_login": "2026-04-25"},
-            {"username": "DBA_TEAM",      "status": "OPEN",   "profile": "DBA_PROFILE", "created": "2020-02-01", "last_login": "2026-04-23"},
-            {"username": "AUDIT_USER",    "status": "OPEN",   "profile": "DEFAULT",     "created": "2023-01-01", "last_login": "2026-04-20"},
-            {"username": "LEGACY_OWNER",  "status": "LOCKED", "profile": "DEFAULT",     "created": "2019-05-10", "last_login": "2024-11-01"},
-            {"username": "DEV_READONLY",  "status": "OPEN",   "profile": "DEFAULT",     "created": "2023-09-01", "last_login": "2026-03-15"},
+            {"username": "SYS", "user_id": 0, "status": "OPEN", "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
+            {"username": "SYSTEM", "user_id": 5, "status": "OPEN", "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
+            {"username": "DBSNMP", "user_id": 23, "status": "OPEN", "profile": "DEFAULT", "created": "2020-01-15", "last_login": None},
+            {"username": "APP_OWNER", "user_id": 100, "status": "OPEN", "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-24"},
+            {"username": "APP_RO", "user_id": 101, "status": "OPEN", "profile": "APP_PROFILE", "created": "2021-06-01", "last_login": "2026-04-25"},
+            {"username": "APP_BATCH", "user_id": 102, "status": "OPEN", "profile": "APP_PROFILE", "created": "2022-03-10", "last_login": "2026-04-25"},
+            {"username": "DBA_TEAM", "user_id": 103, "status": "OPEN", "profile": "DBA_PROFILE", "created": "2020-02-01", "last_login": "2026-04-23"},
+            {"username": "AUDIT_USER", "user_id": 104, "status": "OPEN", "profile": "DEFAULT", "created": "2023-01-01", "last_login": "2026-04-20"},
+            {"username": "LEGACY_OWNER", "user_id": 105, "status": "LOCKED", "profile": "DEFAULT", "created": "2019-05-10", "last_login": "2024-11-01"},
+            {"username": "DEV_READONLY", "user_id": 106, "status": "OPEN", "profile": "DEFAULT", "created": "2023-09-01", "last_login": "2026-03-15"},
         ]
         sys_privs = {
             "SYS":         ["SYSDBA", "UNLIMITED TABLESPACE", "CREATE ANY TABLE"],
@@ -135,13 +136,14 @@ class OracleDBCollector(BaseCollector):
                 interactive_status=InteractiveStatus.non_interactive,
                 last_login=last_login,
                 last_login_source="DBA_USERS.LAST_LOGIN",
+                native_id=str(u["user_id"]),
                 is_shared=False,
                 password_never_expires=u.get("profile") == "DEFAULT",
                 evidence_summary={"status": status, "profile": u.get("profile"), "instance": instance},
                 entitlements=ents,
             ))
 
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
         from app.collectors._portable import collect_live

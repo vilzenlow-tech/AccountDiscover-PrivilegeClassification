@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type React from 'react'
-import { NavLink, useLocation } from 'react-router-dom'
+import { Link, NavLink, useLocation } from 'react-router-dom'
 
 export type NavGroup = { label: string; items: Array<{ to: string; label: string }> }
 export type DataRow = Record<string, string | number | boolean | null | undefined>
@@ -135,11 +135,12 @@ export function DataPanel({ title, detail, children }: { title: string; detail?:
   )
 }
 
-export function MetricTile({ label, value, detail, tone = 'slate' }: { label: string; value: string | number; detail: string; tone?: Tone }) {
+export function MetricTile({ label, value, detail, tone = 'slate', to, drillLabel }: { label: string; value: string | number; detail: string; tone?: Tone; to?: string; drillLabel?: string }) {
   // Severity shows as a dot before the label; the figure itself stays neutral.
   const dot = tone === 'red' || tone === 'amber' ? toneDot[tone] : null
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+  const tileClass = 'rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)]'
+  const body = (
+    <>
       <div className="flex items-center gap-2 text-[13px] text-slate-600">
         {dot ? <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} /> : null}
         <span className="truncate">{label}</span>
@@ -148,7 +149,26 @@ export function MetricTile({ label, value, detail, tone = 'slate' }: { label: st
         {typeof value === 'number' ? value.toLocaleString('en-US') : value}
       </div>
       <div className="mt-3 text-xs leading-4 text-slate-500">{detail}</div>
-    </div>
+    </>
+  )
+
+  // A metric the reader cannot act on is decoration. When a tile has a filtered
+  // view behind it, the whole tile becomes the affordance to reach it.
+  if (!to) {
+    return <div className={tileClass} data-tone={tone}>{body}</div>
+  }
+  return (
+    <Link
+      to={to}
+      data-tone={tone}
+      aria-label={`${label}: ${value}. ${drillLabel ?? 'View matching records'}`}
+      className={`group block ${tileClass} transition-colors hover:border-slate-300`}
+    >
+      {body}
+      <div className="mt-2 text-xs text-slate-600 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+        {drillLabel ?? 'View matching records'} →
+      </div>
+    </Link>
   )
 }
 

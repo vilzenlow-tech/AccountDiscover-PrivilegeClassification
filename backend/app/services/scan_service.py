@@ -9,6 +9,8 @@ import uuid
 from datetime import UTC, datetime
 
 import structlog
+from sqlalchemy import select
+from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.orm import Session
 
 from app.collectors import get_collector
@@ -17,15 +19,22 @@ from app.config import get_settings
 from app.models.account import Account
 from app.models.asset import Asset
 from app.models.enums import (
+    PRIVILEGE_SEVERITY,
     CredentialMode,
     JobStatus,
     Platform,
-    PRIVILEGE_SEVERITY,
     PrivilegeClass,
     ScanType,
 )
 from app.models.finding import PrivilegeFinding
-from app.models.job import DiscoveryJob, DiscoveryJobTarget
+from app.models.job import DiscoveryJob, DiscoveryJobTarget, ScanProfile
+from app.models.notification import Notification
+from app.services.lifecycle import (
+    collection_is_authoritative,
+    load_prior_account_state,
+    record_lifecycle_events,
+    validated_probe_keys,
+)
 
 log = structlog.get_logger("adpct.scan")
 
@@ -50,14 +59,49 @@ _PLATFORM_KIND: dict[Platform, str] = {
     Platform.redis:      "redis",
 }
 
+_TERMINAL_TARGET_STATUSES = frozenset({
+    JobStatus.success,
+    JobStatus.partial_success,
+    JobStatus.failed,
+    JobStatus.timed_out,
+    JobStatus.unreachable,
+    JobStatus.auth_failed,
+    JobStatus.cancelled,
+})
+
+
+def _target_claim_statement(job_target_id: uuid.UUID):
+    """Build the row-locking target lookup used to claim one delivery."""
+    return (
+        select(DiscoveryJobTarget)
+        .where(DiscoveryJobTarget.id == job_target_id)
+        .with_for_update()
+    )
+
+
+def _asset_claim_statement(asset_id: uuid.UUID | str):
+    """Serialize all lifecycle writers for one asset."""
+    return select(Asset).where(Asset.id == asset_id).with_for_update()
+
+
+def _rollback_savepoint(savepoint) -> None:
+    """Close failed nested work without releasing the outer target claim."""
+    if savepoint is None:
+        return
+    try:
+        savepoint.rollback()
+    except ResourceClosedError:
+        pass
+
 
 def _resolve_credential(db: Session, asset: Asset):
     """Return a CollectorCredential for the asset, or None in mock mode."""
     if get_settings().collector_mode == "mock":
         return None
 
-    from app.models.connector import Connector, Credential as CredModel
     from app.collectors.base import Credential as CollectorCredential
+    from app.models.connector import Connector
+    from app.models.connector import Credential as CredModel
     from app.services.vault import get_vault
 
     # Prefer connector explicitly assigned to asset via connector_id column, then tags fallback.
@@ -218,13 +262,10 @@ def create_job(
 # ---------------------------------------------------------------------------
 
 def run_target(db: Session, job_target_id: uuid.UUID) -> None:
-    target_row = db.query(DiscoveryJobTarget).filter(DiscoveryJobTarget.id == job_target_id).first()
+    target_row = db.execute(_target_claim_statement(job_target_id)).scalar_one_or_none()
     if not target_row:
         return
-
-    asset = db.query(Asset).filter(Asset.id == target_row.asset_id).first()
-    if not asset:
-        _fail_target(db, target_row, "asset_missing", "Asset not found in DB")
+    if target_row.status in _TERMINAL_TARGET_STATUSES or target_row.status == JobStatus.running:
         return
 
     target_row.status = JobStatus.running
@@ -236,17 +277,25 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
     target_row.error_bucket = None
     db.flush()
 
-    # Read the collect_password_policy flag stored in the job scope at creation time
-    job_row = db.query(DiscoveryJob).filter(DiscoveryJob.id == target_row.job_id).first()
-    collect_policy_flag: bool = bool(
-        (job_row.scope or {}).get("collect_password_policy", False)
-    ) if job_row else False
-    scan_type_value = (job_row.scope or {}).get("scan_type") if job_row else None
-    credential_mode = CredentialMode(
-        (job_row.scope or {}).get("credential_mode", CredentialMode.asset.value)
-    ) if job_row else CredentialMode.asset
-
+    savepoint = None
     try:
+        savepoint = db.begin_nested()
+        asset = db.query(Asset).filter(Asset.id == target_row.asset_id).first()
+        if not asset:
+            _rollback_savepoint(savepoint)
+            _fail_target(db, target_row, "asset_missing", "Asset not found in DB")
+            return
+
+        # Read the collect_password_policy flag stored in the job scope at creation time.
+        job_row = db.query(DiscoveryJob).filter(DiscoveryJob.id == target_row.job_id).first()
+        collect_policy_flag: bool = bool(
+            (job_row.scope or {}).get("collect_password_policy", False)
+        ) if job_row else False
+        scan_type_value = (job_row.scope or {}).get("scan_type") if job_row else None
+        credential_mode = CredentialMode(
+            (job_row.scope or {}).get("credential_mode", CredentialMode.asset.value)
+        ) if job_row else CredentialMode.asset
+
         from app.collectors.base import Target as CollectorTarget
         # Start with asset tags, then layer in connector-level options (sslmode,
         # dbname, service_name, etc.) so collectors can read them via target.options.
@@ -269,6 +318,14 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             options=target_opts,
         )
         collector = get_collector(asset.platform)
+        profile_row = (
+            db.get(ScanProfile, job_row.profile_id)
+            if job_row and job_row.profile_id
+            else None
+        )
+        probe_selection = profile_row.probe_selection if profile_row else None
+        selected_probe_keys = validated_probe_keys(probe_selection)
+        ct.selected_probe_keys = selected_probe_keys
         cred_obj = None if credential_mode == CredentialMode.none else _resolve_credential(db, asset)
         result: CollectionResult = collector.collect(ct, credential=cred_obj)
 
@@ -282,6 +339,9 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             )
 
         raw_evidence_refs = _persist_raw(db, target_row.id, result)
+        asset = db.execute(_asset_claim_statement(asset.id)).scalar_one()
+        prior_state = load_prior_account_state(db, asset.id)
+        is_first_scan = not prior_state.has_authoritative_baseline
         accounts, normalized = _upsert_accounts(
             db,
             asset,
@@ -308,6 +368,51 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             target_row.duration_ms = int(
                 (target_row.finished_at - target_row.started_at).total_seconds() * 1000
             )
+        db.flush()
+        lifecycle_counts: dict[str, int] = {}
+        lifecycle_status = "success"
+        lifecycle_error = None
+        lifecycle_savepoint = db.begin_nested()
+        try:
+            lifecycle_counts = record_lifecycle_events(
+                db,
+                asset=asset,
+                accounts=accounts,
+                prior=prior_state,
+                job_id=target_row.job_id,
+                job_target_id=target_row.id,
+                collection_mode=get_settings().collector_mode,
+                probe_selection_active=selected_probe_keys is not None,
+                enumeration_authoritative=collection_is_authoritative(
+                    probe_selection,
+                    getattr(collector, "account_enumeration_probes", ()),
+                    result.probes,
+                    account_enumeration_complete=result.account_enumeration_complete,
+                ),
+                account_enumeration_complete=result.account_enumeration_complete,
+                is_first_scan=is_first_scan,
+                now=datetime.now(UTC),
+            )
+            db.flush()
+            lifecycle_savepoint.commit()
+        except Exception as exc:
+            _rollback_savepoint(lifecycle_savepoint)
+            lifecycle_status = "failed"
+            lifecycle_error = str(exc)[:1024]
+            log.exception(
+                "scan.target.lifecycle_error", job_target_id=str(job_target_id)
+            )
+            db.add(Notification(
+                kind="lifecycle.processing_failed",
+                severity="warning",
+                title=f"Lifecycle processing failed for {asset.hostname}"[:255],
+                body="Inventory was saved, but lifecycle processing must be retried.",
+                context={
+                    "asset_id": str(asset.id),
+                    "job_target_id": str(target_row.id),
+                    "error": lifecycle_error,
+                },
+            ))
         target_row.stats = {
             "scan_type": scan_type_value,
             "credential_mode": credential_mode.value,
@@ -316,25 +421,25 @@ def run_target(db: Session, job_target_id: uuid.UUID) -> None:
             "probes": len(result.probes),
             "entitlements_complete": result.entitlements_complete,
             "warnings": result.warnings,
+            "lifecycle": lifecycle_counts,
+            "lifecycle_status": lifecycle_status,
+            "account_enumeration_complete": result.account_enumeration_complete,
+            **({"lifecycle_error": lifecycle_error} if lifecycle_error else {}),
             **({"password_never_expires": pne_count} if pne_count else {}),
             **({"policies": policies_count} if collect_policy_flag else {}),
         }
         db.flush()
+        savepoint.commit()
         log.info("scan.target.done", job_target_id=str(job_target_id), accounts=len(accounts))
 
     except Exception as exc:
+        _rollback_savepoint(savepoint)
         log.exception("scan.target.error", job_target_id=str(job_target_id))
         _fail_target(db, target_row, "collector_error", str(exc)[:1024])
 
 
 def _fail_target(db: Session, row: DiscoveryJobTarget, bucket: str, detail: str) -> None:
-    # The session may be in a "must rollback" state if a previous DB error
-    # triggered a failed flush (e.g. SMALLINT overflow).  Roll back first so
-    # we can write the failure status without raising PendingRollbackError.
-    try:
-        db.rollback()
-    except Exception:
-        pass
+    """Persist failure in the outer transaction that owns the target claim."""
     row.status = JobStatus.failed
     row.finished_at = datetime.now(UTC)
     row.error_bucket = bucket

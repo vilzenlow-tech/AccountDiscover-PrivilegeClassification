@@ -21,5 +21,5 @@
       "@/*": ["src/*"]
     }
   },
-  "include": ["src/App.tsx", "src/main.tsx", "src/store/**/*.ts", "src/vite-env.d.ts"]
+  "include": ["src/App.tsx", "src/main.tsx", "src/store/**/*.ts", "src/**/*.test.ts", "src/vite-env.d.ts"]
 }

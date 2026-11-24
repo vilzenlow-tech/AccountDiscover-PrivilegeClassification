@@ -7,8 +7,6 @@ Usage:
 from __future__ import annotations
 
 import sys
-import uuid
-from datetime import UTC, datetime
 
 from app.config import PRODUCTION_LIKE_ENVS, get_settings
 from app.db import SessionLocal
@@ -19,7 +17,7 @@ from app.models.rule import ClassificationRule
 from app.models.user import Role, User
 from app.rules_engine.builtin_rules import BUILTIN_RULES
 from app.security import hash_password
-
+from app.services.scan_profile_defaults import CANONICAL_DETECTION_PROFILES
 
 SAMPLE_ASSETS = [
     {"hostname": "rhel-app-01.corp.internal", "ip_address": "10.0.1.10", "platform": Platform.rhel, "environment": "production", "business_unit": "Application", "criticality": "high", "owner": "app-team@corp.internal"},
@@ -35,6 +33,7 @@ SAMPLE_ASSETS = [
 ]
 
 SCAN_PROFILES = [
+    *CANONICAL_DETECTION_PROFILES,
     {"name": "Unix Basic Discovery", "platforms": ["rhel", "solaris", "aix"], "mode": "safe", "description": "Collect passwd, groups, sudoers, last login. Safe mode."},
     {"name": "Unix Privilege Deep Scan", "platforms": ["rhel", "solaris", "aix"], "mode": "deep", "description": "Full privilege scan including RBAC, sudoers.d, last login age."},
     {"name": "Windows Admin Review", "platforms": ["windows"], "mode": "safe", "description": "Local groups, Administrators, Backup Operators, nested AD."},
@@ -109,6 +108,8 @@ def seed(production: bool = False) -> None:
                     description=sp.get("description"),
                     platforms=sp["platforms"],
                     mode=sp["mode"],
+                    probe_selection=sp.get("probe_selection"),
+                    target_scope=sp.get("target_scope", {"all_enabled": True}),
                 ))
 
         print("Seeding built-in classification rules...")

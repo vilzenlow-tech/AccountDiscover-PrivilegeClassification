@@ -78,3 +78,54 @@ def purge_authentication_activity_task() -> dict:
             db.rollback()
             log.exception("authentication_activity.purge_failed")
             raise
+
+
+@celery.task(name="adpct.run_report", autoretry_for=())
+def run_report_task(run_id: str) -> dict:
+    """Execute a committed report run without automatic retries."""
+    if type(run_id) is not str:
+        return {"error": "invalid_run_id"}
+    try:
+        parsed_id = uuid.UUID(run_id)
+    except (TypeError, ValueError):
+        return {"error": "invalid_run_id"}
+
+    from app.services.report_execution import (
+        claim_report_delivery_for_dispatch,
+        execute_report_run,
+    )
+
+    with SessionLocal() as db:
+        result = execute_report_run(db, parsed_id)
+        delivery_claimed = claim_report_delivery_for_dispatch(db, parsed_id)
+
+    if delivery_claimed:
+        try:
+            deliver_report_task.apply_async(
+                args=[str(parsed_id)],
+                task_id=f"report-delivery-{parsed_id}",
+            )
+        except Exception as exc:
+            log.warning(
+                "report.delivery_queue_failed",
+                run_id=str(parsed_id),
+                category="queue",
+                error_type=type(exc).__name__,
+            )
+    return result
+
+
+@celery.task(name="adpct.deliver_report", autoretry_for=())
+def deliver_report_task(run_id: str) -> dict:
+    """Claim and attempt durable report email without automatic retries."""
+    if type(run_id) is not str:
+        return {"error": "invalid_run_id"}
+    try:
+        parsed_id = uuid.UUID(run_id)
+    except (TypeError, ValueError):
+        return {"error": "invalid_run_id"}
+
+    from app.services.report_execution import deliver_report_run
+
+    with SessionLocal() as db:
+        return deliver_report_run(db, parsed_id)
