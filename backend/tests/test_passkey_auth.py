@@ -142,12 +142,13 @@ def test_enrollment_has_no_settings_access_or_refresh(setup):
     assert not response.json()["enrollment_required"]
 
 
-def test_disabled_password_method_cannot_lock_passkey_account(setup):
+def test_disabled_password_method_cannot_lock_passkey_account(setup, freezer):
     client, factory = setup
     admin = login(client)
     device, _ = register(client, admin)
     client.put("/api/v1/settings/authentication", headers=headers(admin), json={"method": "passkey"})
     for _ in range(11):
+        freezer.tick(60)  # this test is about lockout, not the per-minute sign-in budget
         response = client.post("/api/v1/auth/login", json={"email": "admin@test.local", "password": "wrong"})
         assert response.status_code == 403
     with factory() as db:

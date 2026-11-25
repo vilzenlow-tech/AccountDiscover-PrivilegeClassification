@@ -31,6 +31,7 @@ from app.services.authentication import (
     issue_tokens,
     policy_method,
     record_authentication_activity,
+    throttle_sign_in,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -62,6 +63,7 @@ def validate_password_strength(password: str, *, username: str | None = None, em
 
 @router.post("/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    throttle_sign_in(db, request.client.host if request.client else "unknown", "password")
     user = db.query(User).filter(User.email == body.email).first()
     if policy_method(db) == "passkey" and user and has_passkey(db, user.id):
         # A disabled authentication method must never lock out passkey users.
