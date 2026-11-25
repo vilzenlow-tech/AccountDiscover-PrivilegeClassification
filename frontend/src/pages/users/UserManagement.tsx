@@ -9,6 +9,7 @@ import {
   ActionButton, DataPanel, DataTable, ErrorState, Field, InlineAlert, LoadingPanel,
   NativeSelect, PageFrame, StatusBadge, TextInput, apiErrorMessage, type Column,
 } from '../../components/ui'
+import { statusActions } from './userStatusActions'
 
 const emptyCreate: UserCreateRequest = {
   username: '',
@@ -50,7 +51,9 @@ export default function UserManagement() {
         <div className="flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
           <button className="text-xs font-medium text-blue-700 hover:underline" onClick={() => setEditForm({ id: u.id, body: { username: u.username, display_name: u.display_name, email: u.email, role: u.roles[0] ?? '', must_change_password: u.must_change_password } })}>Edit</button>
           <button className="text-xs font-medium text-slate-600 hover:underline" onClick={() => setResetForm({ id: u.id, password: '' })}>Reset password</button>
-          <button className="text-xs font-medium text-red-600 hover:underline" onClick={() => updateStatus({ id: u.id, is_active: u.status === 'disabled' })}>{u.status === 'disabled' ? 'Enable' : 'Disable'}</button>
+          {statusActions(u.status).map((action) => (
+            <button key={action.label} className="text-xs font-medium text-red-600 hover:underline" onClick={() => updateStatus({ id: u.id, is_active: action.is_active })}>{action.label}</button>
+          ))}
         </div>
       ),
     },

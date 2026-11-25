@@ -154,3 +154,51 @@ def test_locked_attempt_is_audited(client, factory, locked_user, freezer):
         last = db.query(AuditLog).order_by(AuditLog.occurred_at.desc()).first()
         assert last.action == "auth.login.locked"
         assert last.actor_email == EMAIL
+
+
+def admin_headers(client, freezer):
+    freezer.tick(60)
+    token = login(client, "admin@local", CORRECT).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_locked_user_is_listed_as_locked_and_enabling_returns_them_to_active(client, factory, locked_user, freezer):
+    headers = admin_headers(client, freezer)
+    assert client.get(f"/api/v1/users/{locked_user.id}", headers=headers).json()["status"] == "locked"
+    listed = client.get("/api/v1/users", headers=headers).json()["items"]
+    assert {u["email"]: u["status"] for u in listed}[EMAIL] == "locked"
+    r = client.patch(f"/api/v1/users/{locked_user.id}/status", json={"is_active": True}, headers=headers)
+    assert r.status_code == 200 and r.json()["status"] == "active"
+    assert client.get(f"/api/v1/users/{locked_user.id}", headers=headers).json()["status"] == "active"
+
+
+def test_expired_lock_is_no_longer_listed_as_locked(client, factory, locked_user, freezer):
+    freezer.tick(LOCK + timedelta(seconds=1))
+    headers = admin_headers(client, freezer)
+    assert client.get(f"/api/v1/users/{locked_user.id}", headers=headers).json()["status"] == "active"
+
+
+@pytest.fixture
+def verify_calls(monkeypatch):
+    calls = []
+    real = auth.verify_password
+
+    def spy(plain, hashed):
+        calls.append(hashed)
+        return real(plain, hashed)
+
+    monkeypatch.setattr(auth, "verify_password", spy)
+    return calls
+
+
+def test_every_rejection_runs_exactly_one_bcrypt_verification(client, factory, verify_calls, freezer):
+    freezer.tick(60)
+    assert login(client, "nobody@local", "wrong").status_code == 401
+    assert len(verify_calls) == 1
+    assert verify_calls[0] == auth._DUMMY_HASH
+    fail_login(client, freezer, 10)  # the tenth failure locks the account
+    assert len(verify_calls) == 11
+    assert verify_calls[1] != auth._DUMMY_HASH
+    freezer.tick(60)
+    assert login(client, EMAIL, CORRECT).status_code == 401  # locked
+    assert len(verify_calls) == 12

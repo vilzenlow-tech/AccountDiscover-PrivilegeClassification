@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import or_
@@ -25,7 +26,7 @@ from app.security import (
     require_permissions,
 )
 from app.services.audit import log_action
-from app.api.v1.auth import validate_password_strength
+from app.api.v1.auth import _aware, validate_password_strength
 
 router = APIRouter(tags=["users"])
 
@@ -44,7 +45,7 @@ def _role_or_404(db: Session, name: str) -> Role:
 def _status(user: User) -> str:
     if not user.is_active:
         return "disabled"
-    if user.failed_login_attempts >= 10:
+    if user.locked_until and _aware(user.locked_until) > datetime.now(UTC):
         return "locked"
     if user.must_change_password:
         return "pending_password_change"

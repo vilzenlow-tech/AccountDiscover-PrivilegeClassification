@@ -39,6 +39,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 # Account lockout: lock after this many consecutive failures, for a fixed time.
 _MAX_FAILED_ATTEMPTS = 10
 _LOCK_DURATION = timedelta(minutes=15)
+# Computed once with the same scheme and cost as real password hashes.
+_DUMMY_HASH = hash_password("dummy-password-for-constant-time-login")
 
 
 def _aware(value: datetime) -> datetime:
@@ -75,8 +77,10 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         # A disabled authentication method must never lock out passkey users.
         enforce_method(db, "password")
 
-    # Always perform a dummy hash check when user not found to prevent timing attacks.
-    password_ok = verify_password(body.password, user.password_hash) if user else False
+    # Always run exactly one bcrypt verification, against a dummy hash of the same
+    # scheme and cost when the user does not exist, so an unknown email takes as
+    # long to reject as a wrong password or a locked account.
+    password_ok = verify_password(body.password, user.password_hash if user else _DUMMY_HASH) and user is not None
 
     now = datetime.now(UTC)
     if user and user.locked_until and _aware(user.locked_until) > now:
