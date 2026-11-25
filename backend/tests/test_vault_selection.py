@@ -363,3 +363,104 @@ def test_create_local_credential_still_works_in_development(client, admin_token,
     r = post_cred(client, admin_token, vault_backend="local", vault_ref="local/dev-x", secret_material="pw")
     assert r.status_code == 201, r.text
     assert stored == ["local/dev-x"]
+
+
+# --------------------------------------------------------------------------
+# Fix round 1 (V5): unimplemented providers are refused in production-like envs
+# --------------------------------------------------------------------------
+
+STUBS = ["cyberark", "azure", "aws"]
+
+
+@pytest.mark.parametrize("provider", STUBS)
+@pytest.mark.parametrize("env", PROD_LIKE)
+def test_startup_refuses_unimplemented_provider(env, provider):
+    with pytest.raises(RuntimeError) as exc:
+        validate_startup_settings(make_settings(app_env=env, vault_provider=provider))
+    assert str(exc.value) == (
+        f"VAULT_PROVIDER={provider} is not implemented; set VAULT_PROVIDER=hashicorp."
+    )
+
+
+@pytest.mark.parametrize("provider", STUBS)
+def test_startup_allows_unimplemented_provider_in_development(provider):
+    validate_startup_settings(make_settings(app_env="development", vault_provider=provider))
+
+
+@pytest.mark.parametrize("backend", STUBS)
+@pytest.mark.parametrize("env", PROD_LIKE)
+def test_create_and_update_unimplemented_backend_refused_in_production_like(
+    env, backend, client, admin_token, monkeypatch
+):
+    created = post_cred(client, admin_token)  # valid hashicorp credential (development)
+    assert created.status_code == 201, created.text
+    url = f"/api/v1/credentials/{created.json()['id']}"
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    monkeypatch.setattr("app.api.v1.credentials.get_settings", lambda: SimpleNamespace(env=env))
+    body = _body(vault_backend=backend, vault_ref=f"{backend}://x/y")
+    r = client.post("/api/v1/credentials", json=body, headers=headers)
+    assert r.status_code == 400
+    assert backend in r.json()["detail"] and "not implemented" in r.json()["detail"]
+    r = client.put(url, json=body, headers=headers)
+    assert r.status_code == 400
+    assert backend in r.json()["detail"] and "not implemented" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("backend", STUBS)
+def test_create_unimplemented_backend_allowed_in_development(backend, client, admin_token):
+    r = post_cred(client, admin_token, vault_backend=backend, vault_ref=f"{backend}://x/y")
+    assert r.status_code == 201, r.text
+
+
+def test_cyberark_stub_does_not_advise_local_provider():
+    with pytest.raises(NotImplementedError) as exc:
+        vault.CyberArkVaultProvider().resolve("cyberark://s/o")
+    assert "VAULT_PROVIDER=hashicorp" in str(exc.value)
+    assert "VAULT_PROVIDER=local for" not in str(exc.value)
+
+
+# --------------------------------------------------------------------------
+# Fix round 1 (V6): agent path names the offending local credential
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("env", PROD_LIKE)
+def test_agent_dispatch_refuses_local_credential_in_production_like(env, client, db, auth, monkeypatch):
+    install_backend_spies(monkeypatch, env=env)
+    agent, token, asset = setup_v2(db)
+    credential = db.get(Credential, db.get(Connector, asset.connector_id).credential_id)
+    r = dispatch(client, auth, agent, asset)
+    assert r.status_code == 422, r.text
+    assert repr(credential.name) in r.json()["detail"]
+    assert "local vault" in r.json()["detail"]
+
+
+def test_agent_dispatch_accepts_hashicorp_credential_in_production_like(client, db, auth, monkeypatch):
+    install_backend_spies(monkeypatch, env="production")
+    agent, token, asset, _ = _hashicorp_asset(db)
+    assert dispatch(client, auth, agent, asset).status_code == 201
+
+
+def test_agent_resolve_logs_credential_name_but_response_stays_generic(client, db, auth, monkeypatch):
+    from structlog.testing import capture_logs
+    from app.models.connector_agent import ConnectorAgentJob
+    from app.models.enums import ConnectorAgentJobStatus
+
+    install_backend_spies(monkeypatch, env="development")
+    agent, token, asset, credential = _hashicorp_asset(db)
+    job_id = dispatch(client, auth, agent, asset).json()["id"]
+    job = db.get(ConnectorAgentJob, uuid.UUID(job_id))
+    job.status = ConnectorAgentJobStatus.accepted
+    db.commit()
+    # Credential moves to the local vault after dispatch; production now refuses it.
+    credential.vault_backend = VaultBackend.local
+    db.commit()
+    install_backend_spies(monkeypatch, env="production")
+    url = f"/api/v1/connector-agents/{agent.id}/jobs/{job_id}/credentials/resolve"
+    with capture_logs() as logs:
+        r = client.post(url, json={"asset_id": str(asset.id)}, headers=_agent_headers(agent, token))
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Stored credential could not be resolved"}
+    entries = [e for e in logs if e["event"] == "agent_credential_resolution_failed"]
+    assert len(entries) == 1
+    assert entries[0]["credential"] == credential.name
+    assert "local vault" in entries[0]["reason"]

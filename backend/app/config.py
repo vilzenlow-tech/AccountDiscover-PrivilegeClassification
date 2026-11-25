@@ -185,7 +185,12 @@ def validate_startup_settings(settings: Settings) -> None:
                 f"VAULT_PROVIDER=local is not permitted when APP_ENV={settings.env}. "
                 "Set VAULT_PROVIDER=hashicorp."
             )
-        if settings.vault_provider == "hashicorp":
+        elif settings.vault_provider != "hashicorp":
+            raise RuntimeError(
+                f"VAULT_PROVIDER={settings.vault_provider} is not implemented; "
+                "set VAULT_PROVIDER=hashicorp."
+            )
+        else:
             _validate_hashicorp_settings(settings)
 
 

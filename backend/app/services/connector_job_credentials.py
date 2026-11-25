@@ -1,10 +1,13 @@
 """Transient vault resolution with current job, target and agent binding."""
 from datetime import UTC, datetime
+import structlog
 from fastapi import HTTPException
 from app.models.asset import Asset
 from app.models.connector_agent import ConnectorAgentJob
 from app.models.enums import ConnectorAgentJobStatus
 from app.services.connector_job_dispatch import asset_connector, enforce_scope, DB_PORTS
+
+log = structlog.get_logger("adpct.connector_credentials")
 
 
 def assigned_job(db, agent_id, job_id, *, lock=False):
@@ -41,6 +44,14 @@ def resolve_credentials(db, agent, job, asset_id):
         raise HTTPException(409, "Asset credential or connection changed; dispatch a new job")
     try:
         secret = resolve_credential_secret(credential)
-    except Exception:
+    except Exception as exc:
+        # Server-side only: name the credential and the reason, never the secret.
+        log.error(
+            "agent_credential_resolution_failed",
+            credential=credential.name,
+            credential_id=str(credential.id),
+            reason=str(exc),
+            error_type=type(exc).__name__,
+        )
         raise HTTPException(503, "Stored credential could not be resolved") from None
     return {"username": credential.username, "auth_method": credential.auth_method, "secret": secret, "extra": {}}

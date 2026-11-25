@@ -149,7 +149,7 @@ class CyberArkVaultProvider(VaultProvider):
         # In production: call CCP /AIMWebService/api/Accounts?AppID=...&Safe=...&Object=...
         raise NotImplementedError(
             "CyberArk CCP provider not yet wired. "
-            "Set VAULT_PROVIDER=local for development."
+            "Set VAULT_PROVIDER=hashicorp (or local in development only)."
         )
 
 
@@ -365,8 +365,8 @@ def get_vault(backend: VaultBackend | str | None = None) -> VaultProvider:
         return instance
 
 
-def resolve_credential_secret(credential) -> str:
-    """Resolve a Credential row's secret through the backend named on the row."""
+def assert_credential_backend_permitted(credential) -> VaultBackend:
+    """Raise RuntimeError when the credential's backend is refused in this environment."""
     backend = VaultBackend(credential.vault_backend)
     env = get_settings().env
     if backend == VaultBackend.local and env in PRODUCTION_LIKE_ENVS:
@@ -374,4 +374,10 @@ def resolve_credential_secret(credential) -> str:
             f"Credential {credential.name!r} uses the local vault, "
             f"which is not permitted when APP_ENV={env}"
         )
+    return backend
+
+
+def resolve_credential_secret(credential) -> str:
+    """Resolve a Credential row's secret through the backend named on the row."""
+    backend = assert_credential_backend_permitted(credential)
     return get_vault(backend).resolve(credential.vault_ref)

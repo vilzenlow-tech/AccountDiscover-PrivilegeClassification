@@ -27,6 +27,12 @@ def _validate_backend_rules(body: CredentialIn) -> None:
         raise HTTPException(
             400, f"The local vault backend is not permitted when APP_ENV={env}"
         )
+    if body.vault_backend not in (VaultBackend.local, VaultBackend.hashicorp) and env in PRODUCTION_LIKE_ENVS:
+        raise HTTPException(
+            400,
+            f"The {body.vault_backend.value} vault backend is not implemented; "
+            f"use hashicorp when APP_ENV={env}",
+        )
     if body.vault_backend == VaultBackend.hashicorp:
         try:
             parse_hashicorp_ref(body.vault_ref)

@@ -8,6 +8,7 @@ from app.models.asset import Asset
 from app.models.connector import Connector, Credential
 from app.models.enums import ConnectorAgentStatus
 from app.services.connector_agent_capabilities import capabilities, SCAN_TYPES
+from app.services.vault import assert_credential_backend_permitted
 
 DB_PORTS = {"oracle_db": 1521, "mysql": 3306, "mongodb": 27017, "mssql": 1433, "postgresql": 5432, "redis": 6379}
 KINDS = {"oracle_db": "oracle", "windows": "winrm", **{p: p for p in DB_PORTS if p != "oracle_db"}}
@@ -150,6 +151,10 @@ def prepare_payload(db, agent, payload):
         options, credential_id, connector = {}, None, None
         if mode != "local":
             connector, credential = asset_connector(db, asset)
+            try:
+                assert_credential_backend_permitted(credential)
+            except RuntimeError as exc:
+                raise HTTPException(422, str(exc)) from None
             credential_id = str(credential.id)
             options = connection_options(platform, connector.options or {})
             if mode == "ssh":
