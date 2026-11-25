@@ -113,6 +113,48 @@ Administrative controls:
 - Disable or delete stale credentials.
 - Confirm scan service accounts have only the permissions needed for their platforms.
 
+### Cutover: local vault to HashiCorp Vault
+
+Production-like environments (`uat`, `staging`, `production`) refuse `local` credentials. An install that still holds scan credentials in the local encrypted store moves them once with `app.cli.migrate_local_secrets_to_hashicorp`. Run it on the backend host or container, with the application's normal environment (`APP_ENV`, `DATABASE_URL`, `VAULT_ADDR`, and the local vault key so the old secrets can be decrypted).
+
+1. **AppRole policy (read only).** Create a policy that grants only `read` on the KV v2 data path, and bind an AppRole to it. The application never writes to Vault.
+
+   ```hcl
+   path "secret/data/adpct/credentials/*" {
+     capabilities = ["read"]
+   }
+   ```
+
+   Use your own `{mount}` and `{prefix}` in place of `secret` and `adpct/credentials`.
+
+2. **Docker secrets for the AppRole.** Put the role id and secret id in files and point the app at them. Never use inline env values.
+
+   - `VAULT_PROVIDER=hashicorp`
+   - `VAULT_ADDR=https://...` (https is required in production-like environments; set `VAULT_CACERT` for a private CA)
+   - `VAULT_APPROLE_ROLE_ID_FILE=/run/secrets/vault_role_id`
+   - `VAULT_APPROLE_SECRET_ID_FILE=/run/secrets/vault_secret_id`
+
+3. **Migration token (one time).** Issue a short-lived token that can `create` and `update` on `{mount}/data/{prefix}/*`, separate from the AppRole. Put it in a file and set `VAULT_MIGRATION_TOKEN_FILE` to that path for this run only. Only this script writes to Vault.
+
+4. **Dry run.** This is the default. It lists each local credential with the `vault_ref` it will get and whether its local secret can be read. It writes nothing and prints no secrets.
+
+   ```bash
+   python -m app.cli.migrate_local_secrets_to_hashicorp --mount secret --prefix adpct/credentials
+   ```
+
+5. **Apply.**
+
+   ```bash
+   VAULT_MIGRATION_TOKEN_FILE=/run/secrets/vault_migration_token \
+     python -m app.cli.migrate_local_secrets_to_hashicorp --apply --mount secret --prefix adpct/credentials
+   ```
+
+   For each credential the script reads the local secret, writes it to `{mount}/data/{prefix}/{credential_id}`, re-reads it through the application's AppRole (proving the read-only policy works), and only then switches the row to `hashicorp` with `vault://{mount}/{prefix}/{credential_id}#password` and writes a `credential.migrated_to_vault` audit entry. It stops at the first failure and leaves that row on `local`. Fix the cause and run it again: rows already migrated are skipped.
+
+6. **Test scan.** Run a scan with a migrated credential and confirm it authenticates.
+
+7. **Clean up.** Delete `local_vault.json` (the script never does) and the local Fernet key, revoke the migration token, and delete its file.
+
 ## Scan Profiles
 
 Scan profiles define repeatable discovery behavior:

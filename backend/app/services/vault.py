@@ -190,6 +190,23 @@ def _build_verify(settings: Settings) -> ssl.SSLContext | bool:
         raise RuntimeError("HashiCorp Vault CA bundle unusable (check VAULT_CACERT)") from e
 
 
+def require_https_vault_addr(settings: Settings) -> str:
+    """Return the configured VAULT_ADDR, refusing non-https in production-like envs."""
+    addr = settings.vault_addr or ""
+    if settings.env in PRODUCTION_LIKE_ENVS and not addr.lower().startswith("https://"):
+        raise RuntimeError(
+            f"HashiCorp Vault requires an https:// VAULT_ADDR in {settings.env} environments"
+        )
+    return addr
+
+
+def kv2_data_url(mount: str, path: str) -> str:
+    """``/v1/<mount>/data/<path>`` with every segment percent-encoded."""
+    return "/v1/{}/data/{}".format(
+        quote(mount, safe=""), "/".join(quote(s, safe="") for s in path.split("/"))
+    )
+
+
 class HashiCorpVaultProvider(VaultProvider):
     """HashiCorp Vault KV v2 via AppRole login and plain HTTPS (httpx).
 
@@ -207,12 +224,7 @@ class HashiCorpVaultProvider(VaultProvider):
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._settings = settings or get_settings()
-        addr = self._settings.vault_addr or ""
-        if self._settings.env in PRODUCTION_LIKE_ENVS and not addr.lower().startswith("https://"):
-            raise RuntimeError(
-                "HashiCorp Vault requires an https:// VAULT_ADDR in "
-                f"{self._settings.env} environments"
-            )
+        addr = require_https_vault_addr(self._settings)
         self._client = httpx.Client(
             base_url=addr.rstrip("/"),
             transport=transport,
@@ -288,9 +300,7 @@ class HashiCorpVaultProvider(VaultProvider):
 
     def _read(self, token: str, mount: str, path: str, vault_ref: str) -> httpx.Response:
         try:
-            url = "/v1/{}/data/{}".format(
-                quote(mount, safe=""), "/".join(quote(s, safe="") for s in path.split("/"))
-            )
+            url = kv2_data_url(mount, path)
             return self._client.get(url, headers=self._headers(token))
         except httpx.HTTPError as e:
             raise ConnectionError(f"HashiCorp Vault unreachable: {vault_ref}") from e
