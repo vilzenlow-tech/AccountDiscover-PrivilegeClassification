@@ -36,6 +36,34 @@ def test_parse_rejects_malformed(ref):
         parse_hashicorp_ref(ref)
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "vault://secret/../../sys/mounts",
+        "vault://secret/a/../../../auth/token/lookup-self",
+        "vault://secret/./x",
+        "vault://secret/a/..",
+        "vault://../adpct/x",
+        "vault://./adpct/x",
+        "vault://secret/a//b",
+        "vault://secret//a",
+        "vault://secret/a/",
+        "vault://secret/x?list=true",
+        "vault://sec?ret/x",
+        "vault://secret/%2e%2e/sys",
+        "vault://sec%2fret/x",
+        "vault://secret/a b",
+        "vault://secret/a\tb",
+        "vault://secret/a\nb",
+        "vault://secret/a\x00b",
+        "vault://sec ret/x",
+    ],
+)
+def test_parse_rejects_traversal_and_url_syntax(ref):
+    with pytest.raises(ValueError):
+        parse_hashicorp_ref(ref)
+
+
 class FakeClock:
     def __init__(self) -> None:
         self.t = 1_000_000.0
@@ -238,3 +266,55 @@ def test_real_dev_server_roundtrip(tmp_path):
         VAULT_APPROLE_SECRET_ID_FILE=str(tmp_path / "s"),
     )
     assert HashiCorpVaultProvider(settings=s).resolve(ref) == expected
+
+
+def test_request_path_is_exactly_kv2_data_path(mock_vault, make_provider):
+    make_provider(mock_vault).resolve(REF)
+    read = mock_vault.requests[1]
+    assert read.url.path == "/v1/secret/data/adpct/rhel-ssh"
+    assert read.url.query == b""
+
+
+def test_segments_are_percent_encoded(make_provider):
+    vault = MockVault()
+    p = make_provider(vault)
+    with pytest.raises(LookupError):
+        p.resolve("vault://secret/caf\u00e9/x:y")
+    assert vault.requests[1].url.raw_path == b"/v1/secret/data/caf%C3%A9/x%3Ay"
+
+
+@pytest.mark.parametrize("env", ["uat", "staging", "production"])
+@pytest.mark.parametrize("addr", ["http://vault.test:8200", None, ""])
+def test_production_like_env_requires_https(settings, env, addr):
+    s = settings.model_copy(update={"env": env, "vault_addr": addr})
+    with pytest.raises(RuntimeError, match="VAULT_ADDR"):
+        HashiCorpVaultProvider(settings=s)
+
+
+@pytest.mark.parametrize("env", ["uat", "staging", "production"])
+def test_production_like_env_accepts_https(settings, env):
+    s = settings.model_copy(update={"env": env})
+    assert HashiCorpVaultProvider(settings=s) is not None
+
+
+@pytest.mark.parametrize("env", ["development", "test"])
+def test_http_allowed_in_dev_and_test(settings, env):
+    s = settings.model_copy(update={"env": env, "vault_addr": "http://127.0.0.1:8200"})
+    assert HashiCorpVaultProvider(settings=s) is not None
+
+
+def test_cacert_builds_real_client_without_warning(settings):
+    import warnings
+
+    import certifi
+
+    s = settings.model_copy(update={"vault_cacert": certifi.where()})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert HashiCorpVaultProvider(settings=s) is not None
+
+
+def test_missing_cacert_raises_clear_error(settings, tmp_path):
+    s = settings.model_copy(update={"vault_cacert": str(tmp_path / "nope.pem")})
+    with pytest.raises(RuntimeError, match="VAULT_CACERT"):
+        HashiCorpVaultProvider(settings=s)

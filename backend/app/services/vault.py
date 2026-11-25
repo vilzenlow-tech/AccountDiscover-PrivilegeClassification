@@ -19,16 +19,18 @@ from __future__ import annotations
 import base64
 import json
 import os
+import ssl
 import threading
 import time
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
-from app.config import Settings, get_settings
+from app.config import PRODUCTION_LIKE_ENVS, Settings, get_settings
 from app.models.enums import VaultBackend
 
 
@@ -166,10 +168,26 @@ def parse_hashicorp_ref(vault_ref: str) -> tuple[str, str, str]:
         if not key:
             raise ValueError(f"Malformed HashiCorp vault_ref (empty key): {vault_ref!r}")
     mount, sep, path = rest.partition("/")
-    path = path.strip("/")
     if not mount or not sep or not path:
         raise ValueError(f"Malformed HashiCorp vault_ref (need mount and path): {vault_ref!r}")
+    # Every segment must be a plain name: no traversal, no URL syntax, no whitespace.
+    for segment in [mount, *path.split("/")]:
+        if (
+            segment in ("", ".", "..")
+            or any(c in "%?#" for c in segment)
+            or any(c.isspace() or not c.isprintable() for c in segment)
+        ):
+            raise ValueError(f"Malformed HashiCorp vault_ref (invalid segment): {vault_ref!r}")
     return mount, path, key
+
+
+def _build_verify(settings: Settings) -> ssl.SSLContext | bool:
+    if not settings.vault_cacert:
+        return True
+    try:
+        return ssl.create_default_context(cafile=settings.vault_cacert)
+    except (OSError, ssl.SSLError) as e:
+        raise RuntimeError("HashiCorp Vault CA bundle unusable (check VAULT_CACERT)") from e
 
 
 class HashiCorpVaultProvider(VaultProvider):
@@ -189,10 +207,16 @@ class HashiCorpVaultProvider(VaultProvider):
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._settings = settings or get_settings()
+        addr = self._settings.vault_addr or ""
+        if self._settings.env in PRODUCTION_LIKE_ENVS and not addr.lower().startswith("https://"):
+            raise RuntimeError(
+                "HashiCorp Vault requires an https:// VAULT_ADDR in "
+                f"{self._settings.env} environments"
+            )
         self._client = httpx.Client(
-            base_url=(self._settings.vault_addr or "").rstrip("/"),
+            base_url=addr.rstrip("/"),
             transport=transport,
-            verify=self._settings.vault_cacert or True,
+            verify=_build_verify(self._settings),
             timeout=self._settings.vault_timeout_seconds,
         )
         self._lock = threading.Lock()
@@ -264,7 +288,10 @@ class HashiCorpVaultProvider(VaultProvider):
 
     def _read(self, token: str, mount: str, path: str, vault_ref: str) -> httpx.Response:
         try:
-            return self._client.get(f"/v1/{mount}/data/{path}", headers=self._headers(token))
+            url = "/v1/{}/data/{}".format(
+                quote(mount, safe=""), "/".join(quote(s, safe="") for s in path.split("/"))
+            )
+            return self._client.get(url, headers=self._headers(token))
         except httpx.HTTPError as e:
             raise ConnectionError(f"HashiCorp Vault unreachable: {vault_ref}") from e
 
