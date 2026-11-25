@@ -15,7 +15,7 @@ def _script() -> ScriptDirectory:
 
 def test_alembic_has_one_linear_head():
     script = _script()
-    assert script.get_heads() == ["0021"]
+    assert script.get_heads() == ["0022"]
     revs = [r.revision for r in script.walk_revisions()]
     assert len(revs) == len(set(revs))
 

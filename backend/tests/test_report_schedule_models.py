@@ -173,11 +173,11 @@ def test_migration_0021_extends_0020_and_emits_complete_postgresql_schema():
     )
 
 
-def test_scheduled_reporting_revision_0021_is_the_sole_head():
+def test_scheduled_reporting_revision_0021_is_an_ancestor_of_the_sole_head():
     config = Config()
     config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
 
-    assert ScriptDirectory.from_config(config).get_heads() == ["0021"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["0022"]
 
 
 def test_declared_column_shapes_match_the_plan_contract():

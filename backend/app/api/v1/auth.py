@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
@@ -36,8 +36,14 @@ from app.services.authentication import (
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-# Account lockout: lock after this many consecutive failures.
+# Account lockout: lock after this many consecutive failures, for a fixed time.
 _MAX_FAILED_ATTEMPTS = 10
+_LOCK_DURATION = timedelta(minutes=15)
+
+
+def _aware(value: datetime) -> datetime:
+    """SQLite hands timezone-aware columns back naive; they are stored as UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 _PASSWORD_MIN_LEN = 12
 _PASSWORD_PATTERN = re.compile(
@@ -72,11 +78,27 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     # Always perform a dummy hash check when user not found to prevent timing attacks.
     password_ok = verify_password(body.password, user.password_hash) if user else False
 
+    now = datetime.now(UTC)
+    if user and user.locked_until and _aware(user.locked_until) > now:
+        # Answer exactly like a wrong password; the hash above already ran, and
+        # its result is neither used nor counted while the lock holds.
+        log_action(
+            db,
+            "auth.login.locked",
+            actor_id=str(user.id),
+            actor_email=user.email,
+            ip=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
     if not user or not password_ok:
         if user:
             user.failed_login_attempts += 1
             if user.failed_login_attempts >= _MAX_FAILED_ATTEMPTS:
-                user.is_active = False
+                user.locked_until = now + _LOCK_DURATION
+                user.failed_login_attempts = 0
         log_action(
             db,
             "auth.login.failed",
@@ -95,6 +117,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 
     # Reset lockout counter on successful authentication.
     user.failed_login_attempts = 0
+    user.locked_until = None
     user.last_login_at = datetime.now(UTC)
     record_authentication_activity(db, user, "password", request)
 

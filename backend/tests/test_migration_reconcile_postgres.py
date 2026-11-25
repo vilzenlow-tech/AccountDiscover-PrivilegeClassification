@@ -312,7 +312,7 @@ def lifecycle_events(pg_url: str) -> list[tuple]:
 def test_any_starting_database_reaches_head(pg_url, start):
     build_database(pg_url, start)
     reconcile_and_upgrade(pg_url)
-    assert current_revision(pg_url) == "0021"
+    assert current_revision(pg_url) == "0022"
     assert {
         "passkeys",
         "authentication_activities",
@@ -342,6 +342,6 @@ def test_live_lifecycle_history_without_backfill_rows_gets_no_backfill(pg_url):
 
     reconcile_and_upgrade(pg_url)
 
-    assert current_revision(pg_url) == "0021"
+    assert current_revision(pg_url) == "0022"
     assert backfill_event_ids(pg_url) == set()
     assert lifecycle_events(pg_url) == live_events

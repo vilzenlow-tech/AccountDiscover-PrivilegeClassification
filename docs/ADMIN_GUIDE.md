@@ -35,7 +35,9 @@ Common tasks:
 Security notes:
 
 - Password reset creates a temporary password state and should force a change.
-- Ten failed login attempts disable the user.
+- Ten consecutive failed password sign-ins lock the account for 15 minutes. The user stays active. While the lock holds, every sign-in answers `401 Invalid credentials`, even with the correct password, and each attempt is audit logged as `auth.login.locked`. The lock ends by itself after 15 minutes. Re-enabling the user (`PATCH /api/v1/users/{id}/status` with `is_active: true`) clears it at once.
+- Sign-in is also limited per client IP address, set by `APP_RATE_LIMIT_LOGIN_PER_MIN` (default `5` attempts per minute). Every attempt counts, successful ones included, and it is counted before the credentials are checked. Over the limit, the response is `429` with `Retry-After: 60`.
+- The budget is per IP address, not per user. Users behind one NAT or egress proxy share one budget, so a busy shared IP can be throttled. If that happens, raise `APP_RATE_LIMIT_LOGIN_PER_MIN`. The application reads only the direct peer address and ignores `X-Forwarded-For`.
 - Admin actions are audit logged.
 - There is no SSO or external identity provider integration in the current code.
 

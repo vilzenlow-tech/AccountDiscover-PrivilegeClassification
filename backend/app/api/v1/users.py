@@ -208,6 +208,8 @@ def update_user_status(
         raise HTTPException(status_code=404, detail="User not found")
     user.is_active = body.is_active
     user.failed_login_attempts = 0 if body.is_active else user.failed_login_attempts
+    if body.is_active:
+        user.locked_until = None
     user.updated_by = principal.email
     log_action(
         db,
