@@ -330,6 +330,9 @@ def test_missing_local_secret_stops_without_writing(run, db_with_local_creds, to
         ["--mount", "..", "--prefix", "adpct"],
         ["--mount", "secret", "--prefix", "adpct?x=1"],
         ["--mount", "secret", "--prefix", ""],
+        ["--mount", "secret", "--prefix", "adpct#x"],
+        ["--mount", "secret", "--prefix", "adpct#"],
+        ["--mount", "secret/foo", "--prefix", "adpct"],
     ],
 )
 def test_invalid_mount_or_prefix_is_rejected_before_any_write(

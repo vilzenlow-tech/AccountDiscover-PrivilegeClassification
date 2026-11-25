@@ -132,9 +132,13 @@ def planned_ref(mount: str, prefix: str, credential_id: object) -> str:
     """Build the target ref and validate it exactly as the app will on read."""
     ref = f"vault://{mount}/{prefix}/{credential_id}#password"
     try:
-        parse_hashicorp_ref(ref)
+        parsed = parse_hashicorp_ref(ref)
     except ValueError:
         raise UsageError("--mount/--prefix produce an invalid vault_ref") from None
+    # Round trip: the ref must parse back to exactly the mount and path we write to,
+    # so a '#' in the prefix or a '/' in the mount can never redirect the write.
+    if parsed != (mount, f"{prefix}/{credential_id}", "password"):
+        raise UsageError("--mount/--prefix do not round-trip through the vault_ref")
     return ref
 
 
@@ -206,10 +210,10 @@ def _apply(
     migrated = 0
     for c in creds:
         ref = planned_ref(mount, prefix, c.id)
-        _, path, _ = parse_hashicorp_ref(ref)
+        ref_mount, path, _ = parse_hashicorp_ref(ref)
         try:
             secret = local.resolve(c.vault_ref)  # 1. read local
-            writer.write_password(mount, path, secret, ref)  # 2. write with migration token
+            writer.write_password(ref_mount, path, secret, ref)  # 2. write with migration token
             if reader.resolve(ref) != secret:  # 3. re-read through the app's AppRole
                 raise RuntimeError(f"read-back through the app's AppRole did not match: {ref}")
             c.vault_backend = VaultBackend.hashicorp  # 4. only now repoint the row
