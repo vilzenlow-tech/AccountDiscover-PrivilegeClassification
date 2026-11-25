@@ -8,7 +8,7 @@ Provider adapters
 -----------------
 - local     : Fernet-encrypted local store (dev / pilot only)
 - cyberark  : CyberArk Central Credential Provider (stub, ready for SDK wiring)
-- hashicorp : HashiCorp Vault KV v2 (stub, ready for hvac wiring)
+- hashicorp : HashiCorp Vault KV v2 via AppRole (httpx)
 - azure     : Azure Key Vault (stub, ready for azure-keyvault-secrets wiring)
 - aws       : AWS Secrets Manager (stub, ready for boto3 wiring)
 
@@ -19,13 +19,16 @@ from __future__ import annotations
 import base64
 import json
 import os
+import threading
+import time
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.models.enums import VaultBackend
 
 
@@ -148,16 +151,144 @@ class CyberArkVaultProvider(VaultProvider):
         )
 
 
-class HashiCorpVaultProvider(VaultProvider):
-    """HashiCorp Vault KV v2 via hvac.
+def parse_hashicorp_ref(vault_ref: str) -> tuple[str, str, str]:
+    """Parse ``vault://<mount>/<path>[#<key>]`` into ``(mount, path, key)``.
 
-    Production wiring: ``pip install hvac`` and use
-    ``client.secrets.kv.v2.read_secret_version(path=..., mount_point=...)``.
-    vault_ref format: ``vault://mount/path``
+    ``key`` defaults to ``password``. Raises ValueError on malformed refs.
+    """
+    prefix = "vault://"
+    if not isinstance(vault_ref, str) or not vault_ref.startswith(prefix):
+        raise ValueError(f"Malformed HashiCorp vault_ref: {vault_ref!r}")
+    rest = vault_ref[len(prefix):]
+    key = "password"
+    if "#" in rest:
+        rest, key = rest.split("#", 1)
+        if not key:
+            raise ValueError(f"Malformed HashiCorp vault_ref (empty key): {vault_ref!r}")
+    mount, sep, path = rest.partition("/")
+    path = path.strip("/")
+    if not mount or not sep or not path:
+        raise ValueError(f"Malformed HashiCorp vault_ref (need mount and path): {vault_ref!r}")
+    return mount, path, key
+
+
+class HashiCorpVaultProvider(VaultProvider):
+    """HashiCorp Vault KV v2 via AppRole login and plain HTTPS (httpx).
+
+    vault_ref format: ``vault://<mount>/<path>#<key>`` (``#<key>`` defaults to
+    ``password``). The AppRole only needs ``read`` on the KV paths; this class
+    never writes to Vault. Errors name the vault_ref only, never secret
+    material or raw Vault response bodies.
     """
 
+    _RENEW_MARGIN_SECONDS = 60
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._settings = settings or get_settings()
+        self._client = httpx.Client(
+            base_url=(self._settings.vault_addr or "").rstrip("/"),
+            transport=transport,
+            verify=self._settings.vault_cacert or True,
+            timeout=self._settings.vault_timeout_seconds,
+        )
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._token_expires_at: float = 0.0
+
+    def _now(self) -> float:
+        """Time source (seam for tests)."""
+        return time.time()
+
+    def _headers(self, token: str | None = None) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if token:
+            headers["X-Vault-Token"] = token
+        if self._settings.vault_namespace:
+            headers["X-Vault-Namespace"] = self._settings.vault_namespace
+        return headers
+
+    def _read_id_file(self, path: str | None, setting: str, vault_ref: str) -> str:
+        if not path:
+            raise RuntimeError(f"HashiCorp Vault not configured ({setting} unset) for {vault_ref}")
+        try:
+            value = Path(path).read_text().strip()
+        except OSError as e:
+            raise RuntimeError(
+                f"HashiCorp Vault AppRole file unreadable ({setting}) for {vault_ref}"
+            ) from e
+        if not value:
+            raise RuntimeError(f"HashiCorp Vault AppRole file empty ({setting}) for {vault_ref}")
+        return value
+
+    def _login(self, vault_ref: str) -> str:
+        s = self._settings
+        if not s.vault_addr:
+            raise RuntimeError(f"HashiCorp Vault not configured (VAULT_ADDR unset) for {vault_ref}")
+        role_id = self._read_id_file(s.vault_approle_role_id_file, "VAULT_APPROLE_ROLE_ID_FILE", vault_ref)
+        secret_id = self._read_id_file(
+            s.vault_approle_secret_id_file, "VAULT_APPROLE_SECRET_ID_FILE", vault_ref
+        )
+        try:
+            resp = self._client.post(
+                "/v1/auth/approle/login",
+                json={"role_id": role_id, "secret_id": secret_id},
+                headers=self._headers(),
+            )
+        except httpx.HTTPError as e:
+            raise ConnectionError(f"HashiCorp Vault unreachable: {vault_ref}") from e
+        if resp.status_code in (400, 401, 403):
+            raise PermissionError(f"HashiCorp Vault AppRole login rejected for {vault_ref}")
+        if resp.status_code != 200:
+            raise ConnectionError(
+                f"HashiCorp Vault login failed (HTTP {resp.status_code}) for {vault_ref}"
+            )
+        try:
+            auth = resp.json()["auth"]
+            token = auth["client_token"]
+            lease = float(auth.get("lease_duration", 0))
+        except (ValueError, KeyError, TypeError) as e:
+            raise ConnectionError(f"HashiCorp Vault login response invalid for {vault_ref}") from e
+        self._token = token
+        self._token_expires_at = self._now() + lease - self._RENEW_MARGIN_SECONDS
+        return token
+
+    def _get_token(self, vault_ref: str, *, force: bool = False) -> str:
+        with self._lock:
+            if force or self._token is None or self._now() >= self._token_expires_at:
+                return self._login(vault_ref)
+            return self._token
+
+    def _read(self, token: str, mount: str, path: str, vault_ref: str) -> httpx.Response:
+        try:
+            return self._client.get(f"/v1/{mount}/data/{path}", headers=self._headers(token))
+        except httpx.HTTPError as e:
+            raise ConnectionError(f"HashiCorp Vault unreachable: {vault_ref}") from e
+
     def resolve(self, vault_ref: str) -> str:
-        raise NotImplementedError("HashiCorp Vault provider not yet wired.")
+        mount, path, key = parse_hashicorp_ref(vault_ref)
+        resp = self._read(self._get_token(vault_ref), mount, path, vault_ref)
+        if resp.status_code == 403:
+            # Token may have been revoked or expired early: log in once more, retry once.
+            resp = self._read(self._get_token(vault_ref, force=True), mount, path, vault_ref)
+            if resp.status_code == 403:
+                raise PermissionError(f"HashiCorp Vault denied read access for {vault_ref}")
+        if resp.status_code == 404:
+            raise LookupError(f"vault_ref not found in HashiCorp Vault: {vault_ref}")
+        if resp.status_code != 200:
+            raise ConnectionError(
+                f"HashiCorp Vault read failed (HTTP {resp.status_code}) for {vault_ref}"
+            )
+        try:
+            value = resp.json()["data"]["data"][key]
+        except (ValueError, KeyError, TypeError) as e:
+            raise LookupError(f"key not found in HashiCorp Vault secret: {vault_ref}") from e
+        if not isinstance(value, str):
+            raise LookupError(f"key is not a string value in HashiCorp Vault secret: {vault_ref}")
+        return value
 
 
 class AzureKeyVaultProvider(VaultProvider):

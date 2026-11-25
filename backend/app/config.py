@@ -71,6 +71,17 @@ class Settings(BaseSettings):
     # Takes precedence over VAULT_LOCAL_FERNET_KEY when set.
     vault_local_fernet_key_file: str | None = Field(default=None, alias="VAULT_LOCAL_FERNET_KEY_FILE")
 
+    # HashiCorp Vault (KV v2 via AppRole). AppRole ids come from files (Docker
+    # secrets), never inline env values.
+    vault_addr: str | None = Field(default=None, alias="VAULT_ADDR")
+    vault_namespace: str | None = Field(default=None, alias="VAULT_NAMESPACE")
+    vault_approle_role_id_file: str | None = Field(default=None, alias="VAULT_APPROLE_ROLE_ID_FILE")
+    vault_approle_secret_id_file: str | None = Field(
+        default=None, alias="VAULT_APPROLE_SECRET_ID_FILE"
+    )
+    vault_cacert: str | None = Field(default=None, alias="VAULT_CACERT")
+    vault_timeout_seconds: float = Field(default=10, alias="VAULT_TIMEOUT")
+
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_json: bool = Field(default=True, alias="LOG_JSON")
 
