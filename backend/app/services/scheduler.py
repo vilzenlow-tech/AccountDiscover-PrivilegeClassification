@@ -135,7 +135,7 @@ def _dispatch_claimed_job(job_id: uuid.UUID) -> None:
             log_action(
                 db,
                 "scan.schedule.dispatch_failed",
-                subject_type="scan_job",
+                subject_type="job",
                 subject_id=str(job_id),
             )
             db.commit()

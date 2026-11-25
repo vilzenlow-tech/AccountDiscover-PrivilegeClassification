@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,6 +25,7 @@ URL_ENV = "LIFECYCLE_BACKFILL_TEST_DATABASE_URL"
 EXPECTED_DATABASE = "lifecycle_backfill_test"
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 WAIT = 10
+RIVAL_DELAY = 0.5  # the rival's claim lands this long after the barrier, inside the hold
 
 
 @pytest.fixture(scope="module")
@@ -113,28 +115,35 @@ def test_two_dispatchers_create_exactly_one_job(
     monkeypatch.setattr(tasks.dispatch_job_task, "delay", lambda job_id: dispatched.append(job_id))
 
     listed = threading.Barrier(2, timeout=WAIT)  # both listed the id before either claims
-    rival_claimed = threading.Event()  # the losing dispatcher has run its claim SELECT
+    rival_claimed = threading.Event()  # a second thread has run its claim SELECT
+    holds: list[tuple[bool, float]] = []  # (rival arrived in time, seconds held)
 
     original_claim = scheduler._claim_and_create_scan_job
     original_create_job = scheduler.create_job
 
     def claim_after_both_listed(sid, now):
         if sid == schedule_id:
-            listed.wait()
+            if listed.wait() == 1:
+                time.sleep(RIVAL_DELAY)  # the rival claims late, while the winner holds
         return original_claim(sid, now)
 
     def create_job_while_rival_tries(*args, **kwargs):
         job = original_create_job(*args, **kwargs)
         # The winner holds the schedule row lock, uncommitted. Keep holding it
         # until the other dispatcher has run its own claim SELECT.
-        rival_claimed.wait(WAIT)
+        started = time.monotonic()
+        holds.append((rival_claimed.wait(WAIT), time.monotonic() - started))
         return job
 
-    claim_selects: list[int] = []
+    claim_selects: set[int] = set()
 
     def note_rival_claim(_conn, _cursor, statement, _params, _context, _many):
-        if "WHERE scheduled_scans.id =" in statement:
-            claim_selects.append(threading.get_ident())
+        # SELECTs only: the winner's own UPDATE ... WHERE scheduled_scans.id = must not count.
+        if (
+            statement.lstrip().upper().startswith("SELECT")
+            and "WHERE scheduled_scans.id =" in statement
+        ):
+            claim_selects.add(threading.get_ident())
             if len(claim_selects) >= 2:
                 rival_claimed.set()
 
@@ -157,10 +166,15 @@ def test_two_dispatchers_create_exactly_one_job(
         thread.join(WAIT * 3)
     assert not any(thread.is_alive() for thread in threads)
     assert errors == []
-    assert rival_claimed.is_set(), "the second dispatcher never reached its claim"
 
     with pg_session_factory() as db:
         jobs = _jobs_in(db, name)
     assert len(jobs) == 1
     assert jobs[0].status == JobStatus.pending
     assert dispatched == [str(jobs[0].id)]
+
+    # The hold was real: the rival's claim SELECT ran while the winner's lock was open.
+    assert len(holds) == 1
+    arrived, held_for = holds[0]
+    assert arrived, "the second dispatcher never ran its claim SELECT during the hold"
+    assert held_for >= RIVAL_DELAY * 0.5, "the winner did not really hold the lock"

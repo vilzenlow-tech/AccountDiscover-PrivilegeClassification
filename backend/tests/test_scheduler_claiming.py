@@ -220,7 +220,7 @@ def test_broker_failure_marks_job_failed_and_does_not_refire(
         db.scalars(select(AuditLog).where(AuditLog.action == "scan.schedule.dispatch_failed"))
     )
     assert len(audits) == 1
-    assert audits[0].subject_type == "scan_job"
+    assert audits[0].subject_type == "job"
     assert audits[0].subject_id == str(job.id)
     assert _aware(refreshed(db, due_schedule).next_run_at) > datetime.now(UTC)
 
