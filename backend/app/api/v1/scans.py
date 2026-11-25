@@ -18,7 +18,7 @@ from app.config import get_settings
 from app.services.audit import log_action
 from app.services.scan_service import _PLATFORM_KIND
 from app.services.scan_service import compute_delta, create_job
-from app.services.vault import get_vault
+from app.services.vault import resolve_credential_secret
 
 router = APIRouter(prefix="/scans", tags=["scans"])
 
@@ -85,7 +85,7 @@ def _validate_live_credentials(db: Session, assets: list[Asset], credential_mode
             continue
 
         try:
-            get_vault().resolve(cred.vault_ref)
+            resolve_credential_secret(cred)
         except LookupError:
             missing_secrets.append(f"{cred.name} ({cred.vault_ref})")
         except Exception as exc:

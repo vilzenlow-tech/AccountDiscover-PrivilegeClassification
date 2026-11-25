@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator
@@ -102,6 +103,27 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
+def _validate_hashicorp_settings(settings: Settings) -> None:
+    """Name the first missing HashiCorp setting; never echo values."""
+    if not settings.vault_addr:
+        raise RuntimeError("VAULT_PROVIDER=hashicorp requires VAULT_ADDR.")
+    if not settings.vault_addr.lower().startswith("https://"):
+        raise RuntimeError(
+            f"VAULT_ADDR must use https:// when APP_ENV={settings.env} "
+            "and VAULT_PROVIDER=hashicorp."
+        )
+    for name, path in (
+        ("VAULT_APPROLE_ROLE_ID_FILE", settings.vault_approle_role_id_file),
+        ("VAULT_APPROLE_SECRET_ID_FILE", settings.vault_approle_secret_id_file),
+    ):
+        if not path:
+            raise RuntimeError(f"VAULT_PROVIDER=hashicorp requires {name}.")
+        if not Path(path).is_file():
+            raise RuntimeError(
+                f"VAULT_PROVIDER=hashicorp requires {name} to name an existing file."
+            )
+
+
 def validate_startup_settings(settings: Settings) -> None:
     """Fail closed when a production-like environment is configured unsafely."""
     smtp_username = getattr(settings, "smtp_username", None)
@@ -156,6 +178,15 @@ def validate_startup_settings(settings: Settings) -> None:
                 "DEMO_SEED_ENABLED=true is not permitted when APP_ENV=production. "
                 "Production startup must not seed demo/sample data."
             )
+
+    if settings.env in PRODUCTION_LIKE_ENVS:
+        if settings.vault_provider == "local":
+            raise RuntimeError(
+                f"VAULT_PROVIDER=local is not permitted when APP_ENV={settings.env}. "
+                "Set VAULT_PROVIDER=hashicorp."
+            )
+        if settings.vault_provider == "hashicorp":
+            _validate_hashicorp_settings(settings)
 
 
 @lru_cache(maxsize=1)

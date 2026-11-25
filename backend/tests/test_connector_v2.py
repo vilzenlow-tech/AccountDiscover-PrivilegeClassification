@@ -98,7 +98,7 @@ def test_scoped_credentials_require_active_job(client, db, auth, monkeypatch):
         def resolve(self, ref):
             assert ref == "test-ref"
             return "transient-test-secret"
-    monkeypatch.setattr(vault, "get_vault", lambda: TestVault())
+    monkeypatch.setattr(vault, "get_vault", lambda backend=None: TestVault())
     agent, token, asset = setup_v2(db)
     job_id = dispatch(client, auth, agent, asset).json()["id"]
     url = f"/api/v1/connector-agents/{agent.id}/jobs/{job_id}/credentials/resolve"

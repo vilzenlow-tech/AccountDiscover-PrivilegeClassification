@@ -20,7 +20,7 @@ def assigned_job(db, agent_id, job_id, *, lock=False):
 
 
 def resolve_credentials(db, agent, job, asset_id):
-    from app.services.vault import get_vault
+    from app.services.vault import resolve_credential_secret
     if job.status not in {ConnectorAgentJobStatus.accepted, ConnectorAgentJobStatus.running} or job.cancel_requested_at:
         raise HTTPException(409, "Credentials require an active accepted job")
     if job.expires_at and job.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC):
@@ -40,7 +40,7 @@ def resolve_credentials(db, agent, job, asset_id):
     if str(credential.id) != target["credential_id"] or asset.platform.value != target["platform"] or asset.instance != target["instance"] or asset.hostname != target["hostname"] or asset.ip_address != target["ip_address"]:
         raise HTTPException(409, "Asset credential or connection changed; dispatch a new job")
     try:
-        secret = get_vault().resolve(credential.vault_ref)
+        secret = resolve_credential_secret(credential)
     except Exception:
         raise HTTPException(503, "Stored credential could not be resolved") from None
     return {"username": credential.username, "auth_method": credential.auth_method, "secret": secret, "extra": {}}

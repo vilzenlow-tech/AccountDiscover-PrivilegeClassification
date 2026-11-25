@@ -102,7 +102,7 @@ def _resolve_credential(db: Session, asset: Asset):
     from app.collectors.base import Credential as CollectorCredential
     from app.models.connector import Connector
     from app.models.connector import Credential as CredModel
-    from app.services.vault import get_vault
+    from app.services.vault import resolve_credential_secret
 
     # Prefer connector explicitly assigned to asset via connector_id column, then tags fallback.
     connector_id = asset.connector_id or (asset.tags or {}).get("connector_id")
@@ -140,7 +140,7 @@ def _resolve_credential(db: Session, asset: Asset):
         )
 
     try:
-        secret = get_vault().resolve(cred.vault_ref)
+        secret = resolve_credential_secret(cred)
     except LookupError:
         raise RuntimeError(
             f"Secret for credential '{cred.name}' (vault_ref={cred.vault_ref!r}) not found in vault. "

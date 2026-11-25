@@ -876,7 +876,7 @@ class TestScans:
         from app.workers import tasks
 
         monkeypatch.setattr(tasks.dispatch_job_task, "delay", lambda job_id: None)
-        monkeypatch.setattr("app.api.v1.scans.get_vault", lambda: type("Vault", (), {"resolve": lambda _self, _ref: "secret"})())
+        monkeypatch.setattr("app.services.vault.get_vault", lambda backend=None: type("Vault", (), {"resolve": lambda _self, _ref: "secret"})())
         with TestSessionLocal() as db:
             cred = Credential(
                 name="scan-test-rhel",
@@ -921,7 +921,7 @@ class TestScans:
         from app.workers import tasks
 
         monkeypatch.setattr(tasks.dispatch_job_task, "delay", lambda job_id: None)
-        monkeypatch.setattr("app.api.v1.scans.get_vault", lambda: type("Vault", (), {"resolve": lambda _self, _ref: "secret"})())
+        monkeypatch.setattr("app.services.vault.get_vault", lambda backend=None: type("Vault", (), {"resolve": lambda _self, _ref: "secret"})())
         with TestSessionLocal() as db:
             asset = Asset(
                 hostname="audit-rhel.local",
@@ -981,7 +981,7 @@ class TestScans:
             def resolve(self, _ref):
                 raise LookupError("missing")
 
-        monkeypatch.setattr("app.api.v1.scans.get_vault", lambda: MissingVault())
+        monkeypatch.setattr("app.services.vault.get_vault", lambda backend=None: MissingVault())
         monkeypatch.setattr("app.api.v1.scans.get_settings", lambda: type("Settings", (), {"collector_mode": "live"})())
         with TestSessionLocal() as db:
             asset = Asset(

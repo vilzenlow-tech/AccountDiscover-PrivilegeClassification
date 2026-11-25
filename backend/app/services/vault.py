@@ -350,12 +350,28 @@ _PROVIDERS: dict[VaultBackend, type[VaultProvider]] = {
     VaultBackend.aws: AWSSecretsManagerProvider,
 }
 
-_instance: VaultProvider | None = None
+_instances: dict[VaultBackend, VaultProvider] = {}
+_instances_lock = threading.Lock()
 
 
-def get_vault() -> VaultProvider:
-    global _instance
-    if _instance is None:
-        backend = VaultBackend(get_settings().vault_provider)
-        _instance = _PROVIDERS[backend]()
-    return _instance
+def get_vault(backend: VaultBackend | str | None = None) -> VaultProvider:
+    """Return the cached provider for *backend* (default: ``settings.vault_provider``)."""
+    selected = VaultBackend(backend if backend is not None else get_settings().vault_provider)
+    with _instances_lock:
+        instance = _instances.get(selected)
+        if instance is None:
+            instance = _PROVIDERS[selected]()
+            _instances[selected] = instance
+        return instance
+
+
+def resolve_credential_secret(credential) -> str:
+    """Resolve a Credential row's secret through the backend named on the row."""
+    backend = VaultBackend(credential.vault_backend)
+    env = get_settings().env
+    if backend == VaultBackend.local and env in PRODUCTION_LIKE_ENVS:
+        raise RuntimeError(
+            f"Credential {credential.name!r} uses the local vault, "
+            f"which is not permitted when APP_ENV={env}"
+        )
+    return get_vault(backend).resolve(credential.vault_ref)

@@ -17,7 +17,7 @@ from app.schemas.connector import ConnectorIn, ConnectorOut, TestConnectionReque
 from app.security import Principal, get_current_principal, require_roles
 from app.services.audit import log_action
 from app.services.scan_service import _PLATFORM_KIND
-from app.services.vault import get_vault
+from app.services.vault import resolve_credential_secret
 
 router = APIRouter(prefix="/connectors", tags=["connectors"])
 
@@ -180,7 +180,7 @@ def test_connection(
             details={"connector_id": str(connector.id), "kind": connector.kind.value},
         )
     try:
-        get_vault().resolve(credential.vault_ref)
+        resolve_credential_secret(credential)
     except LookupError:
         return TestConnectionResult(
             success=False,
