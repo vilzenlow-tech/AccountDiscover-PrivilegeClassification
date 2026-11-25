@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 from app.api.v1 import auth, passkeys
 from app.config import get_settings
 from app.db import Base, get_db
+from app.models.authentication import AuthenticationPolicy
 from app.models.user import Role, User
 from app.security import hash_password
 
@@ -22,6 +23,8 @@ def client(freezer):
     factory = sessionmaker(engine)
     with factory() as db:
         db.add(User(email="admin@local", password_hash=hash_password(GOOD), roles=[Role(name="admin")]))
+        # Without a policy row the method is "password" and passkey options 403 before throttling.
+        db.add(AuthenticationPolicy(id=1, method="either"))
         db.commit()
     app = FastAPI()
     app.include_router(auth.router, prefix="/api/v1")
@@ -71,7 +74,7 @@ def test_unknown_emails_spend_the_same_budget(client):
 def test_password_and_passkey_budgets_are_separate(client):
     exhaust_password_budget(client)
     assert login(client, "admin@local", "wrong").status_code == 429
-    assert passkey_options(client, "admin@local").status_code != 429
+    assert passkey_options(client, "admin@local").status_code == 200
 
 
 def test_next_minute_resets_budget(client, freezer):
