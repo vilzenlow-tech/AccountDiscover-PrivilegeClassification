@@ -191,6 +191,56 @@ def verify_calls(monkeypatch):
     return calls
 
 
+@pytest.fixture
+def lock_lands_during_bcrypt(factory, monkeypatch):
+    """Another attempt locks the account after this request read it, before its verdict."""
+    real = auth.verify_password
+    lock = {}
+
+    def verify_then_lock(plain, hashed):
+        result = real(plain, hashed)
+        with factory() as other:
+            user = other.query(User).filter_by(email=EMAIL).one()
+            user.locked_until = datetime.now(UTC) + LOCK
+            user.failed_login_attempts = 3  # a sentinel no real count would leave here
+            other.commit()
+            lock["until"] = as_utc(user.locked_until)
+        return result
+
+    monkeypatch.setattr(auth, "verify_password", verify_then_lock)
+    return lock
+
+
+def last_action(factory):
+    with factory() as db:
+        return db.query(AuditLog).order_by(AuditLog.occurred_at.desc()).first().action
+
+
+def test_correct_password_cannot_clear_a_lock_set_after_it_was_read(
+    client, factory, lock_lands_during_bcrypt, freezer
+):
+    freezer.tick(60)
+    r = login(client, EMAIL, CORRECT)
+    assert (r.status_code, r.json()) == (401, {"detail": "Invalid credentials"})
+    user = viewer(factory)
+    assert as_utc(user.locked_until) == lock_lands_during_bcrypt["until"]
+    assert user.failed_login_attempts == 3
+    assert user.last_login_at is None
+    assert last_action(factory) == "auth.login.locked"
+
+
+def test_wrong_password_landing_on_a_fresh_lock_neither_counts_nor_extends_it(
+    client, factory, lock_lands_during_bcrypt, freezer
+):
+    freezer.tick(60)
+    r = login(client, EMAIL, "wrong")
+    assert (r.status_code, r.json()) == (401, {"detail": "Invalid credentials"})
+    user = viewer(factory)
+    assert as_utc(user.locked_until) == lock_lands_during_bcrypt["until"]
+    assert user.failed_login_attempts == 3
+    assert last_action(factory) == "auth.login.locked"
+
+
 def test_every_rejection_runs_exactly_one_bcrypt_verification(client, factory, verify_calls, freezer):
     freezer.tick(60)
     assert login(client, "nobody@local", "wrong").status_code == 401
