@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import worker_init
 
-from app.config import get_settings
+from app.config import get_settings, validate_startup_settings
 
 settings = get_settings()
 
@@ -31,3 +32,16 @@ celery.conf.update(
         },
     },
 )
+
+
+@worker_init.connect
+def refuse_unsafe_worker_settings(**_kwargs) -> None:
+    """Run the API's startup guard in the worker, which resolves secrets too.
+
+    Celery logs and swallows any Exception a signal receiver raises, so a
+    refusal becomes SystemExit: the worker then exits instead of starting.
+    """
+    try:
+        validate_startup_settings(get_settings())
+    except RuntimeError as exc:
+        raise SystemExit(f"adpct worker refused to start: {exc}") from None

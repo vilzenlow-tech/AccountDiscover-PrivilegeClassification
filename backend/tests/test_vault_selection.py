@@ -133,6 +133,52 @@ def test_smtp_ref_resolves_through_default_provider(monkeypatch):
     assert spy.used == ["hashicorp"]
 
 
+@pytest.mark.parametrize("env", PROD_LIKE)
+@pytest.mark.parametrize("backend", [None, "local", VaultBackend.local])
+def test_get_vault_refuses_the_local_backend_in_production_like(env, backend, monkeypatch):
+    """Runtime backstop for any process the startup guard did not cover."""
+    install_backend_spies(monkeypatch, default="local", env=env)
+    with pytest.raises(RuntimeError) as exc:
+        vault.get_vault(backend)
+    assert str(exc.value) == f"The local vault is not permitted when APP_ENV={env}"
+    assert vault._instances == {}  # the local store was never opened
+
+
+@pytest.mark.parametrize("env", ["development", "test"])
+def test_get_vault_still_returns_the_local_backend_outside_production(env, monkeypatch):
+    spy = install_backend_spies(monkeypatch, default="local", env=env)
+    assert vault.get_vault().resolve("local/x") == "local-secret"
+    assert vault.get_vault(VaultBackend.local).resolve("local/y") == "local-secret"
+    assert spy.used == ["local", "local"]
+
+
+@pytest.mark.parametrize("env", PROD_LIKE)
+def test_get_vault_returns_hashicorp_in_production_like(env, monkeypatch):
+    install_backend_spies(monkeypatch, default="hashicorp", env=env)
+    assert vault.get_vault().resolve(REF) == "hashicorp-secret"
+
+
+def test_smtp_password_is_never_read_from_the_local_store_in_production(monkeypatch):
+    """A worker whose env says VAULT_PROVIDER=local in production sends no mail."""
+    from app.services import report_delivery as delivery
+    from tests.test_report_delivery_security import _artifact, _run, _Settings
+
+    spy = install_backend_spies(monkeypatch, default="local", env="production")
+    monkeypatch.setattr(
+        delivery,
+        "get_settings",
+        lambda: _Settings(smtp_username="mailer", smtp_password_vault_ref="local/smtp"),
+    )
+
+    def no_connect(*_args, **_kwargs):
+        raise AssertionError("SMTP must not connect without a password")
+
+    monkeypatch.setattr(delivery.smtplib, "SMTP", no_connect)
+    error = delivery.send_report_email(run=_run(), schedule_name="Weekly", artifact=_artifact())
+    assert error == "SMTP credential retrieval failed; email delivery skipped."
+    assert spy.used == []
+
+
 # --------------------------------------------------------------------------
 # Every call site goes through the credential's own backend
 # --------------------------------------------------------------------------

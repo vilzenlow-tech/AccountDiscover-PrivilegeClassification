@@ -21,9 +21,12 @@ For each credential whose backend is ``local``, in name order, ``--apply``:
    with ``vault_backend=hashicorp`` and writes the audit entry
    ``credential.migrated_to_vault``.
 
-Step 1 deliberately bypasses ``resolve_credential_secret``: that function
-refuses local credentials in production-like environments, and this cutover is
-the one sanctioned reader of the local store there.
+Step 1 deliberately bypasses ``resolve_credential_secret`` and ``get_vault``:
+both refuse the local backend in production-like environments, and this
+cutover is the one sanctioned reader of the local store there.
+
+Only Credential rows move. The SMTP password (``SMTP_PASSWORD_VAULT_REF``) is a
+setting, not a row: the runbook moves it into Vault by hand before clean-up.
 
 The first failure stops the run. That row stays ``local`` and rows already
 migrated stay migrated; a rerun skips them because they are no longer

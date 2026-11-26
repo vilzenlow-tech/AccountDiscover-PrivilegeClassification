@@ -358,17 +358,23 @@ def test_write_client_requires_https_in_production(
 
 
 def test_production_env_still_reads_the_local_store(
-    settings, db_with_local_creds, token_file, local_store
+    settings, db_with_local_creds, token_file, local_store, monkeypatch
 ):
     """The cutover is the one sanctioned reader of the local store in production."""
     prod = settings.model_copy(update={"env": "production"})
+    monkeypatch.setattr(vault_module, "get_settings", lambda: prod)
+    monkeypatch.setattr(vault_module, "_instances", {})
+    # The application's own path to the local store is closed here...
+    with pytest.raises(RuntimeError, match="local vault is not permitted when APP_ENV=production"):
+        vault_module.get_vault(VaultBackend.local)
     vault = WritableVault()
+    # ...and the script, building its own LocalVaultProvider, still migrates every row.
     code = main(
         ["--apply", *ARGS],
         settings=prod,
         transport=vault.transport,
         session=db_with_local_creds,
-        local_provider=LocalVaultProvider(),
     )
     assert code == 0
     assert len(local_creds(db_with_local_creds)) == 0
+    assert sorted(entry["password"] for entry in vault.kv.values()) == sorted(SECRETS.values())

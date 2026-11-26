@@ -365,8 +365,16 @@ _instances_lock = threading.Lock()
 
 
 def get_vault(backend: VaultBackend | str | None = None) -> VaultProvider:
-    """Return the cached provider for *backend* (default: ``settings.vault_provider``)."""
-    selected = VaultBackend(backend if backend is not None else get_settings().vault_provider)
+    """Return the cached provider for *backend* (default: ``settings.vault_provider``).
+
+    Refuses the local backend in production-like environments, whatever the
+    caller: a backstop for any process whose startup guard did not run. The
+    cutover script reads the local store through ``LocalVaultProvider`` itself.
+    """
+    settings = get_settings()
+    selected = VaultBackend(backend if backend is not None else settings.vault_provider)
+    if selected == VaultBackend.local and settings.env in PRODUCTION_LIKE_ENVS:
+        raise RuntimeError(f"The local vault is not permitted when APP_ENV={settings.env}")
     with _instances_lock:
         instance = _instances.get(selected)
         if instance is None:

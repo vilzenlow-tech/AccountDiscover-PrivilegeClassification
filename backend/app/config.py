@@ -134,6 +134,19 @@ def validate_startup_settings(settings: Settings) -> None:
         raise RuntimeError(
             "SMTP_USERNAME and SMTP_PASSWORD_VAULT_REF must be configured together."
         )
+    if has_smtp_vault_ref and settings.vault_provider == "hashicorp":
+        # The SMTP password resolves through the default provider, so with
+        # HashiCorp it must be a vault:// ref; a left-over local-store key would
+        # only fail later, at the first report email.
+        from app.services.vault import parse_hashicorp_ref
+
+        try:
+            parse_hashicorp_ref(smtp_vault_ref.strip())
+        except ValueError:
+            raise RuntimeError(
+                "SMTP_PASSWORD_VAULT_REF must be a vault://<mount>/<path>#<key> reference "
+                "when VAULT_PROVIDER=hashicorp."
+            ) from None
 
     smtp_host = getattr(settings, "smtp_host", None)
     smtp_from = getattr(settings, "smtp_from", None)
