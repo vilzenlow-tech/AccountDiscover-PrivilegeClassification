@@ -44,6 +44,9 @@ _LOCK_DURATION = timedelta(minutes=15)
 _DUMMY_HASH = hash_password("dummy-password-for-constant-time-login")
 
 
+_LOCKED_CHANGE_DETAIL = "Account temporarily locked. Try again later."
+
+
 def _aware(value: datetime) -> datetime:
     """SQLite hands timezone-aware columns back naive; they are stored as UTC."""
     return value if value.tzinfo else value.replace(tzinfo=UTC)
@@ -211,17 +214,50 @@ def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
     return issue_tokens(user, method)
 
 
+def _reject_locked_change(db: Session, principal: Principal, request: Request):
+    """A locked account cannot change its password; the answer never depends on it."""
+    log_action(
+        db,
+        "auth.password_change_locked",
+        actor_id=principal.id,
+        actor_email=principal.email,
+        ip=_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+    db.commit()
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_LOCKED_CHANGE_DETAIL)
+
+
 @router.post("/change-password")
 def change_password(
     body: ChangePasswordRequest,
+    request: Request,
     db: Session = Depends(get_db),
     principal: Principal = Depends(get_current_principal),
 ):
+    # The same per-IP budget, failure counter and lock as sign-in, so a stolen
+    # session cannot use this endpoint to guess the account password.
+    throttle_sign_in(db, _client_ip(request) or "unknown", "password")
     user = db.query(User).filter(User.id == principal.id).first()
+    now = datetime.now(UTC)
+    if user and _is_locked(user, now):
+        _reject_locked_change(db, principal, request)
     if not user or not verify_password(body.current_password, user.password_hash):
-        log_action(db, "auth.password_change_failed", actor_id=principal.id, actor_email=principal.email)
+        if user and not _record_password_failure(db, user.id, now):
+            _reject_locked_change(db, principal, request)
+        log_action(
+            db,
+            "auth.password_change_failed",
+            actor_id=principal.id,
+            actor_email=principal.email,
+            ip=_client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
         db.commit()
         raise HTTPException(status_code=400, detail="Current password incorrect")
+    # Before any answer that reveals the current password was right.
+    if not _record_password_success(db, user.id, now):
+        _reject_locked_change(db, principal, request)
     if body.confirm_password is not None and body.new_password != body.confirm_password:
         raise HTTPException(status_code=400, detail="New password and confirmation do not match")
     if verify_password(body.new_password, user.password_hash):

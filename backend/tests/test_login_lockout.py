@@ -192,8 +192,8 @@ def verify_calls(monkeypatch):
 
 
 @pytest.fixture
-def lock_lands_during_bcrypt(factory, monkeypatch):
-    """Another attempt locks the account after this request read it, before its verdict."""
+def arm_lock_during_bcrypt(factory, monkeypatch):
+    """Once armed, another attempt locks the account after a request read it, before its verdict."""
     real = auth.verify_password
     lock = {}
 
@@ -207,8 +207,11 @@ def lock_lands_during_bcrypt(factory, monkeypatch):
             lock["until"] = as_utc(user.locked_until)
         return result
 
-    monkeypatch.setattr(auth, "verify_password", verify_then_lock)
-    return lock
+    def arm():
+        monkeypatch.setattr(auth, "verify_password", verify_then_lock)
+        return lock
+
+    return arm
 
 
 def last_action(factory):
@@ -217,28 +220,154 @@ def last_action(factory):
 
 
 def test_correct_password_cannot_clear_a_lock_set_after_it_was_read(
-    client, factory, lock_lands_during_bcrypt, freezer
+    client, factory, arm_lock_during_bcrypt, freezer
 ):
+    lock = arm_lock_during_bcrypt()
     freezer.tick(60)
     r = login(client, EMAIL, CORRECT)
     assert (r.status_code, r.json()) == (401, {"detail": "Invalid credentials"})
     user = viewer(factory)
-    assert as_utc(user.locked_until) == lock_lands_during_bcrypt["until"]
+    assert as_utc(user.locked_until) == lock["until"]
     assert user.failed_login_attempts == 3
     assert user.last_login_at is None
     assert last_action(factory) == "auth.login.locked"
 
 
 def test_wrong_password_landing_on_a_fresh_lock_neither_counts_nor_extends_it(
-    client, factory, lock_lands_during_bcrypt, freezer
+    client, factory, arm_lock_during_bcrypt, freezer
 ):
+    lock = arm_lock_during_bcrypt()
     freezer.tick(60)
     r = login(client, EMAIL, "wrong")
     assert (r.status_code, r.json()) == (401, {"detail": "Invalid credentials"})
     user = viewer(factory)
-    assert as_utc(user.locked_until) == lock_lands_during_bcrypt["until"]
+    assert as_utc(user.locked_until) == lock["until"]
     assert user.failed_login_attempts == 3
     assert last_action(factory) == "auth.login.locked"
+
+
+# --- /auth/change-password draws on the same budget, counter and lock -------------
+
+NEW = "BetterPass123!"
+LOCKED_CHANGE = (403, {"detail": "Account temporarily locked. Try again later."})
+WRONG_CURRENT = (400, {"detail": "Current password incorrect"})
+THROTTLED = (429, {"detail": "Too many sign-in attempts. Try again in a minute."})
+
+
+def viewer_headers(client, freezer):
+    freezer.tick(60)  # a fresh per-IP minute; this sign-in is its first attempt
+    r = login(client, EMAIL, CORRECT)
+    assert r.status_code == 200
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def change(client, headers, current, new=NEW):
+    r = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": current, "new_password": new, "confirm_password": new},
+        headers=headers,
+    )
+    return r.status_code, r.json()
+
+
+def fail_change(client, freezer, headers, times):
+    for _ in range(times):
+        freezer.tick(60)
+        assert change(client, headers, "wrong") == WRONG_CURRENT
+
+
+def password_unchanged(factory):
+    from app.security import verify_password
+
+    return verify_password(CORRECT, viewer(factory).password_hash)
+
+
+def budget():
+    from app.config import get_settings
+
+    return get_settings().rate_limit_login_per_min
+
+
+def test_change_password_is_throttled_by_the_sign_in_budget(client, factory, freezer):
+    headers = viewer_headers(client, freezer)  # spends one attempt of this minute
+    for _ in range(budget() - 1):
+        assert change(client, headers, "wrong") == WRONG_CURRENT
+    r = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": CORRECT, "new_password": NEW, "confirm_password": NEW},
+        headers=headers,
+    )
+    assert (r.status_code, r.json()) == THROTTLED
+    assert r.headers["Retry-After"] == "60"
+    assert password_unchanged(factory)
+    freezer.tick(60)
+    assert login(client, EMAIL, "wrong").status_code == 401  # the next minute has a fresh budget
+
+
+def test_wrong_current_passwords_count_toward_the_lock(client, factory, freezer):
+    headers = viewer_headers(client, freezer)
+    fail_change(client, freezer, headers, 9)
+    assert viewer(factory).failed_login_attempts == 9
+    assert viewer(factory).locked_until is None
+    fail_change(client, freezer, headers, 1)
+    user = viewer(factory)
+    assert user.is_active is True
+    assert as_utc(user.locked_until) == datetime.now(UTC) + LOCK
+    assert user.failed_login_attempts == 0
+    freezer.tick(60)
+    assert login(client, EMAIL, CORRECT).status_code == 401  # sign-in is locked too
+
+
+def test_sign_in_and_change_password_failures_share_one_counter(client, factory, freezer):
+    headers = viewer_headers(client, freezer)
+    fail_login(client, freezer, 5)
+    fail_change(client, freezer, headers, 5)
+    assert viewer(factory).locked_until is not None
+
+
+def test_locked_account_cannot_change_its_password(client, factory, freezer):
+    headers = viewer_headers(client, freezer)
+    fail_login(client, freezer, 10)
+    locked_until = viewer(factory).locked_until
+    freezer.tick(60)
+    assert change(client, headers, CORRECT) == LOCKED_CHANGE
+    freezer.tick(60)
+    assert change(client, headers, "wrong") == LOCKED_CHANGE  # same answer: no oracle
+    user = viewer(factory)
+    assert password_unchanged(factory)
+    assert user.locked_until == locked_until  # neither extended
+    assert user.failed_login_attempts == 0  # nor counted
+    assert last_action(factory) == "auth.password_change_locked"
+
+
+def test_change_password_works_again_once_the_lock_expires(client, factory, freezer):
+    headers = viewer_headers(client, freezer)
+    fail_login(client, freezer, 10)
+    freezer.tick(LOCK + timedelta(seconds=1))
+    assert change(client, headers, CORRECT) == (200, {"detail": "Password updated"})
+
+
+def test_successful_change_resets_the_counter(client, factory, freezer):
+    headers = viewer_headers(client, freezer)
+    fail_change(client, freezer, headers, 4)
+    freezer.tick(60)
+    assert change(client, headers, CORRECT) == (200, {"detail": "Password updated"})
+    assert viewer(factory).failed_login_attempts == 0
+
+
+@pytest.mark.parametrize("current", [CORRECT, "wrong"])
+def test_lock_landing_during_the_current_password_check_wins(
+    client, factory, freezer, arm_lock_during_bcrypt, current
+):
+    headers = viewer_headers(client, freezer)
+    lock = arm_lock_during_bcrypt()
+    freezer.tick(60)
+    assert change(client, headers, current) == LOCKED_CHANGE
+    user = viewer(factory)
+    assert password_unchanged(factory)
+    assert as_utc(user.locked_until) == lock["until"]
+    assert user.failed_login_attempts == 3
+    assert last_action(factory) == "auth.password_change_locked"
 
 
 def test_every_rejection_runs_exactly_one_bcrypt_verification(client, factory, verify_calls, freezer):

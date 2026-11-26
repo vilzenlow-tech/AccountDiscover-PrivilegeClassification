@@ -31,7 +31,7 @@ from app.db import get_db
 from app.models.audit import AuditLog
 from app.models.authentication import AuthenticationRateLimit
 from app.models.user import User
-from app.security import hash_password
+from app.security import create_access_token, hash_password
 
 URL_ENV = "LIFECYCLE_BACKFILL_TEST_DATABASE_URL"
 EXPECTED_DATABASE = "lifecycle_backfill_test"
@@ -40,6 +40,7 @@ CORRECT = "ChangeMe!123"
 ATTEMPTS = 12  # more than the ten failures the lock allows
 WAIT = 60
 LOCK = timedelta(minutes=15)
+LOCKED_DETAIL = "Account temporarily locked. Try again later."
 
 
 @pytest.fixture(scope="module")
@@ -217,6 +218,40 @@ def test_concurrent_wrong_passwords_lock_the_account(app, factory, account, race
         "/api/v1/auth/login", json={"email": account["email"], "password": CORRECT}
     )
     assert (r.status_code, r.json()) == (401, {"detail": "Invalid credentials"})
+
+
+@pytest.mark.integration
+def test_concurrent_wrong_current_passwords_lock_the_account(
+    app, factory, account, race_after_verify
+):
+    token = create_access_token(
+        str(account["id"]), [], {"amr": "password", "enrollment_required": False}
+    )
+    started = datetime.now(UTC)
+    responses = _concurrently(
+        app,
+        account["ips"][:ATTEMPTS],
+        lambda c: c.post(
+            "/api/v1/auth/change-password",
+            json={
+                "current_password": "wrong",
+                "new_password": "BetterPass123!",
+                "confirm_password": "BetterPass123!",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        ),
+    )
+
+    outcomes = sorted((r.status_code, r.json()["detail"]) for r in responses)
+    assert outcomes == sorted(
+        [(400, "Current password incorrect")] * 10 + [(403, LOCKED_DETAIL)] * (ATTEMPTS - 10)
+    )
+    _assert_locked_once(factory, account, started)
+    assert _audit_counts(factory, account["email"]) == {
+        "auth.password_change_failed": 10,
+        "auth.password_change_locked": ATTEMPTS - 10,
+    }
+    _assert_budget_rows_found(factory, account)
 
 
 @pytest.mark.integration
