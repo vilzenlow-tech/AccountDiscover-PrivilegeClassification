@@ -35,9 +35,11 @@ Common tasks:
 Security notes:
 
 - Password reset creates a temporary password state and should force a change.
-- Ten consecutive failed password sign-ins lock the account for 15 minutes. The user stays active. While the lock holds, every sign-in answers `401 Invalid credentials`, even with the correct password, and each attempt is audit logged as `auth.login.locked`. The lock ends by itself after 15 minutes. Re-enabling the user (`PATCH /api/v1/users/{id}/status` with `is_active: true`) clears it at once.
-- Sign-in is also limited per client IP address, set by `APP_RATE_LIMIT_LOGIN_PER_MIN` (default `5` attempts per minute). Every attempt counts, successful ones included, and it is counted before the credentials are checked. Over the limit, the response is `429` with `Retry-After: 60`.
-- The budget is per IP address, not per user. Users behind one NAT or egress proxy share one budget, so a busy shared IP can be throttled. If that happens, raise `APP_RATE_LIMIT_LOGIN_PER_MIN`. The application reads only the direct peer address and ignores `X-Forwarded-For`.
+- Ten consecutive wrong passwords lock the account for 15 minutes. Failed sign-ins and wrong current passwords at `POST /api/v1/auth/change-password` count toward the same ten. The user stays active. While the lock holds, every sign-in answers `401 Invalid credentials`, even with the correct password, and each attempt is audit logged as `auth.login.locked`. A password change answers `403 Account temporarily locked. Try again later.`, whatever password is sent, and is audit logged as `auth.password_change_locked`. Attempts during the lock are not counted and do not extend it. The lock ends by itself after 15 minutes. Re-enabling the user (`PATCH /api/v1/users/{id}/status` with `is_active: true`) clears it at once.
+- Sign-in is also limited per client IP address, set by `APP_RATE_LIMIT_LOGIN_PER_MIN` (default `5` attempts per minute). Password sign-in and passkey sign-in each get their own budget of that size, so using up one never blocks the other. Password changes spend the password budget. Every attempt counts, successful ones included, and it is counted before the credentials are checked. Over the limit, the response is `429` with `Retry-After: 60`.
+- The budget is per IP address, not per user. Users behind one NAT or egress proxy share one budget, so a busy shared IP can be throttled. If that happens, raise `APP_RATE_LIMIT_LOGIN_PER_MIN`.
+- How the client IP address is found: uvicorn runs with `--proxy-headers --forwarded-allow-ips` set to the nginx address (`ADPCT_PROXY_IP`, default `172.30.250.2`), so it takes the client address from the `X-Forwarded-For` header, and trusts that header only on connections from nginx. nginx overwrites the header with `$remote_addr`, the address that connected to nginx, so a client cannot choose its own address by sending `X-Forwarded-For`.
+- If a load balancer or another reverse proxy sits in front of nginx, `$remote_addr` is that proxy's address, and every user then shares one budget. Configure nginx's real IP module to trust that proxy (`set_real_ip_from <proxy address>;` and `real_ip_header X-Forwarded-For;`), so `$remote_addr` is the real client again. Name only that proxy in `set_real_ip_from`: any other trusted address could set its own client address.
 - Admin actions are audit logged.
 - There is no SSO or external identity provider integration in the current code.
 
@@ -131,10 +133,13 @@ Production-like environments (`uat`, `staging`, `production`) refuse `local` cre
 
    - `VAULT_PROVIDER=hashicorp`
    - `VAULT_ADDR=https://...` (https is required in production-like environments; set `VAULT_CACERT` for a private CA)
+   - `VAULT_NAMESPACE=<namespace>` on HCP Vault or Vault Enterprise, where the AppRole, the policy and the KV mount live in a namespace. Leave it unset on open-source Vault. The application and the cutover script send it on every request.
    - `VAULT_APPROLE_ROLE_ID_FILE=/run/secrets/vault_role_id`
    - `VAULT_APPROLE_SECRET_ID_FILE=/run/secrets/vault_secret_id`
 
-3. **Migration token (one time).** Issue a short-lived token that can `create` and `update` on `{mount}/data/{prefix}/*`, separate from the AppRole. Put it in a file and set `VAULT_MIGRATION_TOKEN_FILE` to that path for this run only. Only this script writes to Vault.
+   Give the Celery worker the same settings and secret files as the API. The worker reads the SMTP password from Vault, and it runs the same startup checks: in a production-like environment it refuses to start with `VAULT_PROVIDER=local` or an incomplete HashiCorp configuration.
+
+3. **Migration token (one time).** Issue a short-lived token that can `create` and `update` on `{mount}/data/{prefix}/*`, separate from the AppRole (in the same namespace, if you use one). Put it in a file and set `VAULT_MIGRATION_TOKEN_FILE` to that path for this run only. Only this script writes to Vault.
 
 4. **Dry run.** This is the default. It lists each local credential with the `vault_ref` it will get and whether its local secret can be read. It writes nothing and prints no secrets.
 
@@ -153,7 +158,21 @@ Production-like environments (`uat`, `staging`, `production`) refuse `local` cre
 
 6. **Test scan.** Run a scan with a migrated credential and confirm it authenticates.
 
-7. **Clean up.** Delete `local_vault.json` (the script never does) and the local Fernet key, revoke the migration token, and delete its file.
+7. **SMTP password.** Skip this step if report email does not sign in to the mail server (`SMTP_USERNAME` is unset). The script moves only credential rows. The SMTP password is a setting, `SMTP_PASSWORD_VAULT_REF`, and still names an entry in the local store, which the next step deletes. Move it first:
+
+   1. Get the mail account's password from its owner, or rotate it now. The tool cannot print it from the local store.
+   2. Write it under the same prefix the AppRole policy grants, here `secret/data/adpct/credentials/smtp`, with the migration token from step 3:
+
+      ```bash
+      VAULT_TOKEN="$(cat /run/secrets/vault_migration_token)" \
+        vault kv put -mount=secret adpct/credentials/smtp password=-
+      ```
+
+      `password=-` makes Vault read the value from standard input, which keeps it out of shell history and the process list: paste or pipe it in, then press Ctrl-D. Add `-namespace=<namespace>` if you use one. Any path under `{mount}/data/{prefix}/` works.
+   3. Set `SMTP_PASSWORD_VAULT_REF=vault://secret/adpct/credentials/smtp#password` for both the API and the worker, keep `SMTP_USERNAME`, and restart both. With `VAULT_PROVIDER=hashicorp`, startup refuses any `SMTP_PASSWORD_VAULT_REF` that is not a `vault://` ref, so an old local-store key shows up at restart, not at the first report email.
+   4. Run a report with an email recipient and confirm the email arrives. A run that shows `SMTP credential retrieval failed` means the worker cannot read the new path: check the ref and the policy before going on.
+
+8. **Clean up.** Only after steps 6 and 7 pass: delete the local store file `/app/vault_data/local_vault.json` (in the containers; `backend/vault_data/local_vault.json` in the checkout mounted at `/app`) and the local Fernet key (`secrets/vault_fernet_key`, mounted at `/run/secrets/vault_fernet_key`, or whatever `VAULT_LOCAL_FERNET_KEY_FILE` or `VAULT_LOCAL_FERNET_KEY` names). The script never deletes either. Then revoke the migration token and delete its file.
 
 ## Scan Profiles
 
