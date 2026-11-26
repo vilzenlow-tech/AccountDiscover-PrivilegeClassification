@@ -4,9 +4,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.enums import CredentialMode, JobStatus, Platform, ScanMode, ScanType
+from app.services.scan_profile_defaults import canonical_probe_selection
 
 
 class ScanLaunchRequest(BaseModel):
@@ -83,6 +84,13 @@ class ScanProfileIn(BaseModel):
     # evaluate password policies on each target.
     collect_password_policy: bool = False
 
+    @field_validator("probe_selection")
+    @classmethod
+    def _current_probe_names(cls, value: dict | None) -> dict | None:
+        # Profiles saved from here on store the shared vocabulary, never a
+        # legacy key such as server_logins or list_users.
+        return canonical_probe_selection(value)
+
 
 class ScanProfileOut(ScanProfileIn):
     id: uuid.UUID
@@ -110,6 +118,16 @@ class ScheduledScanOut(ScheduledScanIn):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ScheduleCoverageOut(BaseModel):
+    assets_total: int
+    assets_scheduled: int
+    assets_unscheduled: int
+    enabled_schedule_count: int
+    unscheduled_asset_ids: list[str]
+    # no_assets | manual_only | partial | automatic
+    detection_mode: str
 
 
 class BlackoutIn(BaseModel):

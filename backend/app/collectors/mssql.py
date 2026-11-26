@@ -7,6 +7,7 @@ roles and fixed database roles that carry elevated privilege.
 from __future__ import annotations
 
 from app.collectors._mockutil import last_login_days_ago, probe
+from app.collectors.mssql_database_roles import HIGH_RISK_DB_ROLES, collect_database_roles
 from app.collectors.base import (
     BaseCollector,
     CollectionResult,
@@ -33,28 +34,22 @@ HIGH_RISK_SERVER_ROLES = {
     "diskadmin",
 }
 
-HIGH_RISK_DB_ROLES = {
-    "db_owner",
-    "db_securityadmin",
-    "db_ddladmin",
-    "db_backupoperator",
-    "db_datareader",
-    "db_datawriter",
-}
-
-
 class MSSQLCollector(BaseCollector):
     platform = Platform.mssql
-    probes = ("server_logins", "server_roles", "server_role_members", "databases", "db_users_roles")
+    # Probe keys match the shared live collector (adpct_discovery) so mock and
+    # live scans speak one vocabulary. Database users are accounts too, so the
+    # database list and per-database users are part of account enumeration.
+    probes = ("server_principals", "server_roles", "server_role_members", "databases", "db_users_roles")
+    account_enumeration_probes = ("server_principals", "databases", "db_users_roles")
 
     def collect_mock(self, target: Target) -> CollectionResult:
         server_logins = [
-            {"name": "sa", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "CORP\\sqladmin", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "app_user", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "AppDB"},
-            {"name": "monitoring", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
-            {"name": "legacy_login", "type": "SQL_LOGIN", "is_disabled": True, "default_db": "master"},
-            {"name": "CORP\\svc_backup", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "sa", "sid_hex": "0x01", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "CORP\\sqladmin", "sid_hex": "0x02", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "app_user", "sid_hex": "0x03", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "AppDB"},
+            {"name": "monitoring", "sid_hex": "0x04", "type": "SQL_LOGIN", "is_disabled": False, "default_db": "master"},
+            {"name": "legacy_login", "sid_hex": "0x05", "type": "SQL_LOGIN", "is_disabled": True, "default_db": "master"},
+            {"name": "CORP\\svc_backup", "sid_hex": "0x06", "type": "WINDOWS_LOGIN", "is_disabled": False, "default_db": "master"},
         ]
         server_role_members = {
             "sysadmin": ["sa", "CORP\\sqladmin"],
@@ -74,11 +69,12 @@ class MSSQLCollector(BaseCollector):
                 "db_owner": ["CORP\\sqladmin"],
             },
         }
-
         probes_out = [
             probe(
-                "server_logins",
-                "SELECT name, type_desc AS type, is_disabled, default_database_name FROM sys.server_principals WHERE type IN ('S','U','G')",
+                "server_principals",
+                "SELECT name, type_desc AS type, is_disabled, default_database_name, "
+                "CONVERT(varchar(85), sid, 1) AS sid_hex "
+                "FROM sys.server_principals WHERE type IN ('S','U','G')",
                 server_logins,
             ),
             probe(
@@ -97,7 +93,6 @@ class MSSQLCollector(BaseCollector):
                 db_roles,
             ),
         ]
-
         accounts: list[NormalizedAccount] = []
         for login in server_logins:
             name = login["name"]
@@ -127,7 +122,6 @@ class MSSQLCollector(BaseCollector):
                                 attributes={"high_risk": role in HIGH_RISK_DB_ROLES},
                             )
                         )
-
             auth = AuthSource.ad if "\\" in name else AuthSource.db_native
             accounts.append(
                 NormalizedAccount(
@@ -145,6 +139,7 @@ class MSSQLCollector(BaseCollector):
                     interactive_status=InteractiveStatus.interactive,
                     last_login=last_login_days_ago(f"{target.hostname}:{name}"),
                     last_login_source="sys.dm_exec_sessions / sys.server_principals.last_login_date",
+                    native_id=login.get("sid_hex") or None,
                     evidence_summary={
                         "login_type": login["type"],
                         "default_db": login["default_db"],
@@ -155,152 +150,11 @@ class MSSQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MSSQLCollector._collect_policy_mock(target, server_logins)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
-    def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
-        if not credential:
-            raise RuntimeError(f"Live MSSQL scan of {target.hostname} requires a credential.")
-        import pymssql
-        from datetime import timezone as _tz
-        port = target.port or 1433
-        server = f"{target.ip_address or target.hostname}:{port}"
-        conn = pymssql.connect(
-            server=server,
-            user=credential.username,
-            password=credential.secret or "",
-            database="master",
-            timeout=20,
-            login_timeout=20,
-        )
-        policies: list = []
-        try:
-            cur = conn.cursor(as_dict=True)
-
-            # sys.server_principals has NO last-login column. Sources used instead:
-            #  - LOGINPROPERTY(name,'PasswordLastSetTime'): SQL logins only (NULL for Windows logins)
-            #  - sys.dm_exec_sessions: most recent session login_time — ONLY since the
-            #    last instance restart (requires VIEW SERVER STATE). Recorded in
-            #    last_login_source so reviewers know the precision window.
-            cur.execute(
-                "SELECT sp.name, sp.type_desc, sp.is_disabled, sp.default_database_name, "
-                "CONVERT(datetime2, LOGINPROPERTY(sp.name, 'PasswordLastSetTime')) AS password_last_set, "
-                "s.last_session_login, "
-                "COALESCE(sl.is_policy_checked,     1) AS is_policy_checked, "
-                "COALESCE(sl.is_expiration_checked, 1) AS is_expiration_checked "
-                "FROM sys.server_principals sp "
-                "LEFT JOIN sys.sql_logins sl ON sl.principal_id = sp.principal_id "
-                "LEFT JOIN (SELECT login_name, MAX(login_time) AS last_session_login "
-                "           FROM sys.dm_exec_sessions GROUP BY login_name) s "
-                "       ON s.login_name = sp.name "
-                "WHERE sp.type IN ('S','U','G') AND sp.name NOT LIKE '##%'"
-            )
-            logins = list(cur.fetchall())
-
-            # ── Server role memberships ───────────────────────────────────────
-            cur.execute(
-                "SELECT r.name AS role_name, m.name AS member_name "
-                "FROM sys.server_role_members rm "
-                "JOIN sys.server_principals r ON rm.role_principal_id = r.principal_id "
-                "JOIN sys.server_principals m ON rm.member_principal_id = m.principal_id"
-            )
-            role_members = list(cur.fetchall())
-            role_map: dict[str, list[str]] = {}
-            for rm in role_members:
-                role_map.setdefault(rm["member_name"], []).append(rm["role_name"])
-
-            # ── Password policy (collected while connection is still open) ────
-            if target.options.get("collect_password_policy"):
-                policies = MSSQLCollector._collect_policy_live(cur, target, role_map)
-        finally:
-            conn.close()
-
-        # ── Build accounts ────────────────────────────────────────────────────
-        probes_out = [
-            probe(
-                "server_principals",
-                "sys.server_principals LEFT JOIN sys.sql_logins",
-                [dict(lo) for lo in logins],
-            )
-        ]
-        accounts: list[NormalizedAccount] = []
-        for login in logins:
-            name: str = login["name"]
-            type_desc: str = login.get("type_desc") or ""
-            roles = role_map.get(name, [])
-            ents = [
-                NormalizedEntitlement(
-                    kind="mssql_server_role",
-                    name=r,
-                    source="sys.server_role_members",
-                    attributes={"high_risk": r in HIGH_RISK_SERVER_ROLES},
-                )
-                for r in roles
-            ]
-
-            raw_dt = login.get("last_session_login")
-            last_login = None
-            if raw_dt is not None:
-                last_login = raw_dt.replace(tzinfo=_tz.utc) if raw_dt.tzinfo is None else raw_dt
-
-            raw_pls = login.get("password_last_set")
-            pwd_last_set = None
-            if raw_pls is not None:
-                pwd_last_set = raw_pls.replace(tzinfo=_tz.utc) if raw_pls.tzinfo is None else raw_pls
-
-            # password_never_expires: CHECK_EXPIRATION=OFF on a SQL login means the
-            # password never expires.  Windows logins use the domain policy (not applicable).
-            is_sql_login = type_desc.upper() in ("SQL_LOGIN", "S")
-            pwd_never_expires = (
-                not bool(login.get("is_expiration_checked", 1)) if is_sql_login else False
-            )
-
-            auth = (
-                AuthSource.ad if type_desc.upper().startswith("WINDOWS")
-                else AuthSource.db_native
-            )
-            pt = (
-                PrincipalType.built_in if name.lower() == "sa"
-                else PrincipalType.service if (
-                    "svc" in name.lower()
-                    or type_desc.upper().startswith("WINDOWS")
-                )
-                else PrincipalType.human
-            )
-
-            accounts.append(
-                NormalizedAccount(
-                    account_name=name,
-                    source_type="mssql_login",
-                    principal_type=pt,
-                    auth_source=auth,
-                    enabled_status=(
-                        EnabledStatus.disabled if login.get("is_disabled")
-                        else EnabledStatus.enabled
-                    ),
-                    interactive_status=InteractiveStatus.non_interactive,
-                    last_login=last_login,
-                    last_login_source="sys.dm_exec_sessions (since instance restart)",
-                    is_shared=False,
-                    password_never_expires=pwd_never_expires,
-                    password_last_changed=pwd_last_set,
-                    never_logged_in=None,  # absence of a session is NOT proof of never
-                    evidence_summary={
-                        "login_type": type_desc,
-                        "default_db": login.get("default_database_name", ""),
-                        "server_roles": roles,
-                        "is_policy_checked": bool(login.get("is_policy_checked", 1)),
-                        "is_expiration_checked": bool(login.get("is_expiration_checked", 1)),
-                        "password_last_set_source": "LOGINPROPERTY",
-                    },
-                    entitlements=ents,
-                )
-            )
-        return CollectionResult(
-            platform=self.platform,
-            probes=probes_out,
-            accounts=accounts,
-            password_policies=policies,
-        )
+    def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
+        from app.collectors._portable import collect_live
+        return collect_live(target, credential, source_type=getattr(self, "_source_type", None))
 
     @staticmethod
     def _collect_policy_live(

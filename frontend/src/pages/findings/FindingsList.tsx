@@ -159,7 +159,7 @@ export default function FindingsList() {
   return (
     <PageFrame
       eyebrow="Privilege governance"
-      title="Privileged Findings"
+      title="Privileged findings"
       subtitle="Evidence-backed privilege findings for IAM, PAM, audit, and remediation review."
       actions={<><ActionButton onClick={() => refetch()}>Refresh</ActionButton>{can('export:run') && <ActionButton onClick={exportFiltered}>Export filtered CSV</ActionButton>}</>}
     >
@@ -178,7 +178,7 @@ export default function FindingsList() {
       <DataPanel title="Search and filters" detail="Filters run server-side and can be combined.">
         <div className="space-y-4 p-4">
           <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
-            <TextInput placeholder="Search account, asset, IP, platform, privilege path, owner, scan ID, evidence text" value={search} onChange={(e) => { setSearch(e.target.value); setOffset(0) }} />
+            <TextInput placeholder="Search account, asset, IP or evidence" value={search} onChange={(e) => { setSearch(e.target.value); setOffset(0) }} />
             <div className="flex flex-wrap gap-2">
               <ActionButton onClick={() => refetch()}>Search</ActionButton>
               <ActionButton variant="ghost" onClick={resetFilters}>Reset</ActionButton>
@@ -223,26 +223,26 @@ export default function FindingsList() {
           {findings.length === 0 ? <EmptyState title="No findings match the current filters." detail="Clear filters or run a privileged discovery scan to generate evidence-backed findings." /> : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[1280px] text-left">
-                <thead className="sticky top-14 z-10 bg-slate-50 text-[11px] uppercase tracking-[0.08em] text-slate-500">
+                <thead className="bg-white text-xs text-slate-500">
                   <tr>
-                    {['Severity', 'Account', 'Asset', 'Platform', 'Classification', 'Path', 'PAM', 'Owner', 'Interactive', 'Last login', 'Review', 'Last discovered'].map((h) => <th key={h} className="border-b border-slate-200 px-4 py-3 font-semibold">{h}</th>)}
+                    {['Severity', 'Account', 'Asset', 'Platform', 'Classification', 'Path', 'PAM', 'Owner', 'Interactive', 'Last login', 'Review', 'Last discovered'].map((h) => <th key={h} className="border-b border-slate-200 px-4 py-2.5 font-medium">{h}</th>)}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {findings.map((finding) => (
-                    <tr key={finding.id} onClick={() => setSelectedId(finding.id)} className={cx('cursor-pointer bg-white text-sm hover:bg-blue-50/50', selectedId === finding.id && 'bg-blue-50')}>
-                      <td className="px-4 py-3"><SeverityBadge value={severity(finding)} /></td>
-                      <td className="px-4 py-3"><div className="font-semibold text-slate-900">{finding.account_name ?? finding.account_id.slice(0, 8)}</div><div className="text-xs text-slate-500">{finding.account_type ?? finding.account_source ?? 'unknown'}</div></td>
-                      <td className="px-4 py-3"><div className="font-medium text-slate-800">{finding.asset_hostname ?? 'Unknown asset'}</div><div className="text-xs text-slate-500">{finding.asset_ip_address ?? finding.environment ?? 'No IP'}</div></td>
-                      <td className="px-4 py-3"><Badge tone="slate">{finding.platform ?? 'unknown'}</Badge></td>
-                      <td className="px-4 py-3"><StatusBadge value={finding.classification} /></td>
-                      <td className="max-w-[220px] px-4 py-3"><div className="truncate text-slate-700">{finding.direct ? 'Direct' : finding.inheritance_path ?? 'Inherited'}</div><div className="text-xs text-slate-500">{finding.rule_key}</div></td>
-                      <td className="px-4 py-3"><PamBadge value={finding.pam_managed} /></td>
-                      <td className="px-4 py-3 text-slate-700">{finding.owner ?? <span className="text-red-600">No owner</span>}</td>
-                      <td className="px-4 py-3"><StatusBadge value={finding.interactive_status ?? 'unknown'} /></td>
-                      <td className="px-4 py-3 text-xs text-slate-600">{fmt(finding.last_login)}</td>
-                      <td className="px-4 py-3"><StatusBadge value={finding.latest_review_state ?? 'unreviewed'} /></td>
-                      <td className="px-4 py-3 text-xs text-slate-600">{fmt(finding.evaluated_at)}</td>
+                    <tr key={finding.id} onClick={() => setSelectedId(finding.id)} className={cx('cursor-pointer text-sm transition-colors', severity(finding) === 'critical' ? 'rule-critical' : severity(finding) === 'high' && 'rule-elevated', selectedId === finding.id ? 'bg-blue-50' : 'bg-white hover:bg-slate-50')}>
+                      <td className="px-4 py-2.5"><SeverityBadge value={severity(finding)} /></td>
+                      <td className="px-4 py-2.5"><div className="font-medium text-slate-900">{finding.account_name ?? finding.account_id.slice(0, 8)}</div><div className="text-xs text-slate-500">{finding.account_type ?? finding.account_source ?? 'unknown'}</div></td>
+                      <td className="px-4 py-2.5"><div className="whitespace-nowrap font-medium text-slate-800">{finding.asset_hostname ?? 'Unknown asset'}</div><div className="text-xs text-slate-500">{finding.asset_ip_address ?? finding.environment ?? 'No IP'}</div></td>
+                      <td className="px-4 py-2.5"><Badge tone="slate">{finding.platform ?? 'unknown'}</Badge></td>
+                      <td className="px-4 py-2.5"><StatusBadge value={finding.classification} /></td>
+                      <td className="max-w-[220px] px-4 py-2.5"><div className="truncate text-slate-700">{finding.direct ? 'Direct' : finding.inheritance_path ?? 'Inherited'}</div><div className="text-xs text-slate-500">{finding.rule_key}</div></td>
+                      <td className="px-4 py-2.5"><PamBadge value={finding.pam_managed} /></td>
+                      <td className="px-4 py-2.5 text-slate-700">{finding.owner ?? <span className="text-red-600">No owner</span>}</td>
+                      <td className="px-4 py-2.5"><StatusBadge value={finding.interactive_status ?? 'unknown'} /></td>
+                      <td className="px-4 py-2.5 text-xs text-slate-600">{fmt(finding.last_login)}</td>
+                      <td className="px-4 py-2.5"><StatusBadge value={finding.latest_review_state ?? 'unreviewed'} /></td>
+                      <td className="px-4 py-2.5 text-xs text-slate-600">{fmt(finding.evaluated_at)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -273,7 +273,7 @@ export default function FindingsList() {
                 <div className="mt-3 rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-800">{CLASS_HELP[selected.classification]}</div>
               </div>
               <div className="rounded-md border border-slate-200 bg-white p-4">
-                <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Reviewer state</div>
+                <div className="text-xs font-medium text-slate-500">Reviewer state</div>
                 <div className="mt-2"><StatusBadge value={selected.latest_review_state ?? 'unreviewed'} /></div>
                 <div className="mt-3 text-xs leading-5 text-slate-500">{selected.latest_review_comment ?? 'No reviewer note recorded.'}</div>
               </div>
@@ -289,11 +289,11 @@ export default function FindingsList() {
               <Item k="Risk score" v={String(selected.risk_score)} />
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Privilege path</div>
+              <div className="text-xs font-medium text-slate-500">Privilege path</div>
               <div className="mt-1 rounded-md border border-slate-200 bg-white p-3 text-sm text-slate-700">{selected.direct ? 'Direct privilege from matched evidence.' : selected.inheritance_path ?? 'Inherited path was not resolved.'}</div>
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Evidence summary</div>
+              <div className="text-xs font-medium text-slate-500">Evidence summary</div>
               <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-slate-950 p-3 text-xs leading-5 text-slate-100">{JSON.stringify(selected.matched_evidence ?? {}, null, 2)}</pre>
             </div>
             {can('findings:review') ? (
@@ -314,12 +314,12 @@ export default function FindingsList() {
 }
 
 function Metric({ label, value, tone }: { label: string; value: number; tone: 'blue' | 'red' | 'amber' | 'slate' }) {
-  const colors = { blue: 'text-blue-700', red: 'text-red-700', amber: 'text-amber-700', slate: 'text-slate-700' }[tone]
-  return <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"><div className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</div><div className={cx('mt-2 text-2xl font-semibold', colors)}>{value}</div></div>
+  const dot = value > 0 ? { red: 'bg-red-600', amber: 'bg-amber-500', blue: null, slate: null }[tone] : null
+  return <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-center gap-2 text-[13px] text-slate-600">{dot ? <span className={cx('h-1.5 w-1.5 rounded-full', dot)} /> : null}{label}</div><div className="mt-2 text-2xl font-medium tabular-nums text-slate-950">{value.toLocaleString('en-US')}</div></div>
 }
 
 function Quick({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <button type="button" onClick={onClick} className={cx('rounded-md border px-3 py-1.5 text-xs font-semibold transition', active ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{children}</button>
+  return <button type="button" onClick={onClick} className={cx('h-7 rounded-md border px-2.5 text-xs transition-colors', active ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100')}>{children}</button>
 }
 
 function SeverityBadge({ value }: { value: ReturnType<typeof severity> }) {
@@ -334,7 +334,7 @@ function PamBadge({ value }: { value?: boolean | null }) {
 }
 
 function Item({ k, v }: { k: string; v?: string | null }) {
-  return <div><dt className="text-xs uppercase tracking-wide text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || 'Not recorded'}</dd></div>
+  return <div><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || 'Not recorded'}</dd></div>
 }
 
 function fmt(value?: string | null) {

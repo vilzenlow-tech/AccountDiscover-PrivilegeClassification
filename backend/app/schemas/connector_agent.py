@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -274,6 +274,7 @@ class ResultUploadResponse(BaseModel):
     chunks_received: int
     is_complete: bool
     acknowledged: bool = True
+    validated_status: Literal["success", "partial_success", "failed"] | None = None
 
 
 # ── Logs (agent-facing) ───────────────────────────────────────────────────────

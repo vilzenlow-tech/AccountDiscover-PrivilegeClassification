@@ -38,6 +38,12 @@ class Target:
     port: int | None
     platform: Platform
     options: dict = field(default_factory=dict)
+    # None means an unnarrowed full scan. Any frozenset, including an empty
+    # one, is an explicitly narrowed plan validated by the scan service.
+    selected_probe_keys: frozenset[str] | None = None
+
+    def wants_probe(self, probe_key: str) -> bool:
+        return self.selected_probe_keys is None or probe_key in self.selected_probe_keys
 
 
 @dataclass
@@ -98,6 +104,9 @@ class NormalizedAccount:
     account_expires_at: datetime | None = None
     platform_created_at: datetime | None = None
     never_logged_in: bool | None = None   # True = positive "never" evidence
+    # Platform-native stable identifier (Windows SID, Oracle USER_ID,
+    # MSSQL sid, Postgres oid). Used for rename detection.
+    native_id: str | None = None
     owner: str | None = None
     evidence_summary: dict = field(default_factory=dict)
     entitlements: list[NormalizedEntitlement] = field(default_factory=list)
@@ -190,6 +199,9 @@ class CollectionResult:
     probes: list[ProbeResult]
     accounts: list[NormalizedAccount]
     warnings: list[str] = field(default_factory=list)
+    # False means account-producing probes returned only a partial view. The
+    # inventory remains useful, but absence-based lifecycle transitions are unsafe.
+    account_enumeration_complete: bool = False
     # Set by SSH collectors on live runs: SHA-256 host-key fingerprint observed
     # during the session (base64, no padding).  The scan service persists this
     # back to asset.ssh_host_fingerprint for TOFU verification on future scans.
@@ -197,12 +209,19 @@ class CollectionResult:
     # Populated when the scan profile has collect_password_policy=True.
     # Empty list means either the flag was off or no policy was discoverable.
     password_policies: list[NormalizedPasswordPolicy] = field(default_factory=list)
+    # Partial observations may add evidence, but cannot revoke earlier grants.
+    entitlements_complete: bool = True
 
 
 class BaseCollector(abc.ABC):
     """Interface every platform collector must implement."""
 
     platform: Platform
+    # Probe keys that must run for this collector's account list to be complete.
+    # Empty by default: an undeclared collector is never treated as authoritative,
+    # so a narrowed profile can never silently produce false "account deleted"
+    # events for a platform nobody has classified yet.
+    account_enumeration_probes: tuple[str, ...] = ()
 
     def collect(self, target: Target, credential: Credential | None) -> CollectionResult:
         settings = get_settings()
@@ -212,8 +231,24 @@ class BaseCollector(abc.ABC):
                     f"Mock collectors are not permitted when APP_ENV={settings.env}. "
                     "Use COLLECTOR_MODE=live or mark the scan failed with the real configuration state."
                 )
-            return self.collect_mock(target)
-        return self.collect_live(target, credential)
+            result = self.collect_mock(target)
+        else:
+            result = self.collect_live(target, credential)
+        if target.selected_probe_keys is not None:
+            result.probes = [
+                probe for probe in result.probes if target.wants_probe(probe.probe_key)
+            ]
+        required_results = {
+            probe.probe_key: probe
+            for probe in result.probes
+            if probe.probe_key in self.account_enumeration_probes
+        }
+        if any(
+            key not in required_results or required_results[key].exit_code != 0
+            for key in self.account_enumeration_probes
+        ):
+            result.account_enumeration_complete = False
+        return result
 
     # Subclasses must implement both, but live may raise NotImplementedError in
     # the first release for platforms where live code is still being certified.

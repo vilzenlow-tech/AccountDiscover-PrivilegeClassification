@@ -95,10 +95,11 @@ export default function ScanDetail() {
         </div>
       }
     >
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         <MetricTile label="Status" value={job.status === 'success' ? 'completed' : job.status.replace(/_/g, ' ')} detail={`${scanProgress(job)}% complete`} tone="blue" />
         <MetricTile label="Targets" value={Number(t.total ?? targets.length)} detail="Assets in scope" tone="slate" />
         <MetricTile label="Succeeded" value={Number(t.success ?? 0)} detail="Targets collected" tone="green" />
+        <MetricTile label="Partial" value={Number(t.partial ?? 0)} detail="Targets with incomplete evidence" tone="amber" />
         <MetricTile label="Failed" value={failedCount} detail="Targets with errors" tone={failedCount ? 'red' : 'slate'} />
       </div>
 

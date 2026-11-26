@@ -43,6 +43,7 @@ def _classify_mysql_principal(username: str) -> PrincipalType:
 class MySQLCollector(BaseCollector):
     platform = Platform.mysql
     probes = ("mysql_users", "mysql_grants", "mysql_roles", "mysql_locked")
+    account_enumeration_probes = ("mysql_users",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:
@@ -217,140 +218,11 @@ class MySQLCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MySQLCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
-    def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
-        if not credential:
-            raise RuntimeError(f"Live MySQL scan of {target.hostname} requires a credential.")
-        import pymysql
-        port = target.port or 3306
-        conn = pymysql.connect(
-            host=target.ip_address or target.hostname, port=port,
-            user=credential.username, password=credential.secret or "",
-            db="mysql", connect_timeout=20, cursorclass=pymysql.cursors.DictCursor,
-        )
-        raw_vp_vars: dict[str, str] = {}
-        raw_lifetime: str | None = None
-        raw_history: str | None = None
-        lab_login_events: dict[str, datetime] = {}
-        lab_account_metadata: dict[str, tuple[PrincipalType | None, InteractiveStatus | None]] = {}
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT User, Host, account_locked, plugin, password_expired, "
-                    "password_lifetime, password_last_changed FROM mysql.user"
-                )
-                users = cur.fetchall()
-                grants_map: dict[str, list[str]] = {}
-                for u in users:
-                    try:
-                        cur.execute(f"SHOW GRANTS FOR '{u['User']}'@'{u['Host']}'")
-                        grants_map[f"{u['User']}@{u['Host']}"] = [r[list(r.keys())[0]] for r in cur.fetchall()]
-                    except Exception:
-                        grants_map[f"{u['User']}@{u['Host']}"] = []
-
-                if target.options.get("collect_password_policy"):
-                    # validate_password component/plugin variables
-                    try:
-                        cur.execute("SHOW VARIABLES LIKE 'validate_password%'")
-                        for row in cur.fetchall():
-                            raw_vp_vars[row["Variable_name"]] = row["Value"]
-                    except Exception:
-                        pass
-                    # Global password lifetime (days; 0 = never expires)
-                    try:
-                        cur.execute("SHOW VARIABLES LIKE 'default_password_lifetime'")
-                        r = cur.fetchone()
-                        if r:
-                            raw_lifetime = r["Value"]
-                    except Exception:
-                        pass
-                    # Password reuse history count
-                    try:
-                        cur.execute("SHOW VARIABLES LIKE 'password_history'")
-                        r = cur.fetchone()
-                        if r:
-                            raw_history = r["Value"]
-                    except Exception:
-                        pass
-
-                try:
-                    cur.execute(
-                        "SELECT account_name, last_login_at "
-                        "FROM adpct_lab_app.adpct_lab_account_login_events"
-                    )
-                    for row in cur.fetchall():
-                        login_at = MySQLCollector._coerce_lab_login_event(row.get("last_login_at"))
-                        if login_at:
-                            lab_login_events[str(row.get("account_name"))] = login_at
-                except Exception:
-                    lab_login_events = {}
-
-                try:
-                    cur.execute(
-                        "SELECT account_name, principal_type, interactive_status "
-                        "FROM adpct_lab_app.adpct_lab_account_metadata"
-                    )
-                    for row in cur.fetchall():
-                        lab_account_metadata[str(row.get("account_name"))] = MySQLCollector._coerce_lab_account_metadata(row)
-                except Exception:
-                    lab_account_metadata = {}
-        finally:
-            conn.close()
-
-        probes_out = [
-            probe(
-                "mysql_users",
-                "SELECT from mysql.user + SHOW GRANTS",
-                MySQLCollector._json_safe_rows([dict(u) for u in users]),
-            )
-        ]
-        accounts = []
-        for u in users:
-            key = f"{u['User']}@{u['Host']}"
-            metadata_principal_type, metadata_interactive_status = lab_account_metadata.get(key, (None, None))
-            principal_type = metadata_principal_type or _classify_mysql_principal(u["User"])
-            user_grants = grants_map.get(key, [])
-            is_global_admin = (
-                any("ALL PRIVILEGES" in g and "*.*" in g for g in user_grants)
-                or any(priv in " ".join(user_grants) for priv in ("SUPER", "GRANT OPTION"))
-            )
-            ents = [
-                NormalizedEntitlement(kind="mysql_grant", name=g, source="SHOW GRANTS",
-                                      attributes={"global_admin": is_global_admin})
-                for g in user_grants
-            ]
-            locked = u.get("account_locked", "N") == "Y"
-            account_name = f"{u['User']}@{u['Host']}"
-            expiry = MySQLCollector._password_expiry_metadata(
-                u.get("password_expired"),
-                u.get("password_lifetime"),
-                u.get("password_last_changed"),
-            )
-            last_login = lab_login_events.get(account_name)
-            accounts.append(NormalizedAccount(
-                account_name=account_name, source_type="mysql_local",
-                principal_type=principal_type,
-                auth_source=AuthSource.db_native,
-                enabled_status=EnabledStatus.locked if locked else EnabledStatus.enabled,
-                interactive_status=metadata_interactive_status or MySQLCollector._interactive_status_for_principal(principal_type),
-                last_login=last_login,
-                last_login_source="adpct_lab_app.adpct_lab_account_login_events" if last_login else None,
-                never_logged_in=False if last_login else None,
-                is_shared=False,
-                password_never_expires=expiry["password_never_expires"],
-                password_last_changed=expiry["password_last_changed"],
-                password_expires_at=expiry["password_expires_at"],
-                evidence_summary={"host": u["Host"], "plugin": u.get("plugin", ""),
-                                  "global_admin": is_global_admin,
-                                  "password_expired": expiry["password_expired"],
-                                  "password_lifetime_days": expiry["password_lifetime_days"]},
-                entitlements=ents,
-            ))
-        policies = []
-        if target.options.get("collect_password_policy"):
-            policies = MySQLCollector._collect_policy_live(raw_vp_vars, raw_lifetime, raw_history, target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+    def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
+        from app.collectors._portable import collect_live
+        return collect_live(target, credential, source_type=getattr(self, "_source_type", None))
 
     @staticmethod
     def _collect_policy_live(

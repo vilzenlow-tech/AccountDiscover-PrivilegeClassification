@@ -347,7 +347,7 @@ function ScanBriefing({
       </DataPanel>
       <DataPanel title="Readiness">
         <div className="space-y-2 p-4">
-          <div className={cx('rounded-lg border px-3 py-2 text-sm font-semibold', failing ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800')}>
+          <div className={cx('rounded-lg border px-3 py-2 text-sm font-medium', failing ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800')}>
             {failing ? `${failing} item(s) need attention` : 'Ready to launch'}
           </div>
           {checks.slice(0, 5).map((check) => <CheckRow key={check.label} ok={check.ok} label={check.label} compact />)}
@@ -364,13 +364,13 @@ function CheckRow({ ok, label, compact }: { ok: boolean; label: string; compact?
       compact ? 'px-2 py-1.5' : 'px-3 py-2',
       ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700',
     )}>
-      <span className="font-semibold">{ok ? 'OK' : '!'}</span>{label}
+      <span className="font-medium">{ok ? 'OK' : '!'}</span>{label}
     </div>
   )
 }
 
 function Summary({ label, value }: { label: string; value: string }) {
-  return <div><dt className="text-xs uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-0.5 font-medium text-slate-900">{value}</dd></div>
+  return <div><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-0.5 font-medium text-slate-900">{value}</dd></div>
 }
 
 function stageDetail(step: number) {

@@ -108,11 +108,11 @@ export default function PasswordPolicy() {
     { key: 'platform', header: 'Platform', render: (p) => p.platform },
     { key: 'source', header: 'Source', render: (p) => p.policy_source },
     { key: 'scope', header: 'Scope', render: (p) => p.policy_scope },
-    { key: 'len', header: 'Min length', render: (p) => <span className={cx(p.has_weak_length && 'font-semibold text-red-700')}>{p.min_password_length ?? '—'}</span> },
+    { key: 'len', header: 'Min length', render: (p) => <span className={cx(p.has_weak_length && 'font-medium text-red-700')}>{p.min_password_length ?? '—'}</span> },
     { key: 'complex', header: 'Complexity', render: (p) => <span className={cx(p.has_no_complexity && 'text-red-700')}>{yn(p.complexity_enabled)}</span> },
     { key: 'age', header: 'Max age (d)', render: (p) => (p.max_password_age_days ?? '—') },
     { key: 'lockout', header: 'Lockout', render: (p) => <span className={cx(p.has_no_lockout && 'text-red-700')}>{p.lockout_threshold ?? '—'}</span> },
-    { key: 'findings', header: 'Findings', render: (p) => <span className={cx(p.critical_finding_count ? 'font-semibold text-red-700' : 'text-slate-600')}>{p.finding_count}{p.critical_finding_count ? ` (${p.critical_finding_count} crit)` : ''}</span> },
+    { key: 'findings', header: 'Findings', render: (p) => <span className={cx(p.critical_finding_count ? 'font-medium text-red-700' : 'text-slate-600')}>{p.finding_count}{p.critical_finding_count ? ` (${p.critical_finding_count} crit)` : ''}</span> },
   ]
   const findingCols: Column<PasswordPolicyFinding>[] = [
     { key: 'sev', header: 'Severity', render: (f) => <StatusBadge value={f.severity} /> },
@@ -140,7 +140,7 @@ export default function PasswordPolicy() {
   return (
     <PageFrame
       eyebrow="Policy governance"
-      title="Password Policy"
+      title="Password policy"
       subtitle="Password, complexity, lockout, and dormancy policy coverage with findings, comparison, and approved exceptions."
       actions={can('export:run') ? (
         <div className="flex gap-2">
@@ -151,7 +151,7 @@ export default function PasswordPolicy() {
     >
       <div className="flex flex-wrap gap-2">
         {TABS.map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-semibold capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t}</button>
+          <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-medium capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t}</button>
         ))}
       </div>
 
@@ -216,10 +216,10 @@ export default function PasswordPolicy() {
               <div className="space-y-4 p-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge value={selected.severity} /><StatusBadge value={selected.review_state} />
-                  <span className="font-semibold text-slate-900">{selected.title}</span>
+                  <span className="font-medium text-slate-900">{selected.title}</span>
                 </div>
                 <div className="text-sm text-slate-700">{selected.description}</div>
-                {selected.recommendation && <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900"><span className="font-semibold">Recommendation: </span>{selected.recommendation}</div>}
+                {selected.recommendation && <div className="rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900"><span className="font-medium">Recommendation: </span>{selected.recommendation}</div>}
                 <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
                   <Item k="Rule" v={selected.rule_key} /><Item k="Affected scope" v={selected.affected_scope ?? '—'} />
                   <Item k="Account" v={selected.account_name ?? '—'} /><Item k="Reviewed by" v={selected.reviewed_by ?? '—'} />
@@ -286,11 +286,11 @@ export default function PasswordPolicy() {
             <DataPanel title="Policy comparison" detail={`${compareState.data.inconsistency_count} inconsistent setting(s)${compareState.data.worst_severity ? ` · worst: ${compareState.data.worst_severity}` : ''}`}>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm" style={{ minWidth: 700 }}>
-                  <thead className="bg-slate-50 text-[11px] uppercase tracking-[0.08em] text-slate-500">
+                  <thead className="text-xs text-slate-500">
                     <tr>
-                      <th className="border-b border-slate-200 px-4 py-3 font-semibold">Setting</th>
-                      <th className="border-b border-slate-200 px-4 py-3 font-semibold">Baseline</th>
-                      {compareState.data.assets.map((a) => <th key={a.id} className="border-b border-slate-200 px-4 py-3 font-semibold">{a.hostname}</th>)}
+                      <th className="border-b border-slate-200 px-4 py-3 font-medium">Setting</th>
+                      <th className="border-b border-slate-200 px-4 py-3 font-medium">Baseline</th>
+                      {compareState.data.assets.map((a) => <th key={a.id} className="border-b border-slate-200 px-4 py-3 font-medium">{a.hostname}</th>)}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -300,7 +300,7 @@ export default function PasswordPolicy() {
                         <td className="px-4 py-2 text-slate-500">{cellText(row.baseline)}</td>
                         {compareState.data!.assets.map((a) => {
                           const cell = row.values.find((c) => c.asset_id === a.id)
-                          return <td key={a.id} className={cx('px-4 py-2', cell?.is_weak ? 'font-semibold text-red-700' : 'text-slate-700')}>{cell ? cellText(cell.value) : '—'}</td>
+                          return <td key={a.id} className={cx('px-4 py-2', cell?.is_weak ? 'font-medium text-red-700' : 'text-slate-700')}>{cell ? cellText(cell.value) : '—'}</td>
                         })}
                       </tr>
                     ))}
@@ -334,7 +334,7 @@ export default function PasswordPolicy() {
 }
 
 function Item({ k, v }: { k: string; v?: string | null }) {
-  return <div><dt className="text-xs uppercase tracking-wide text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || '—'}</dd></div>
+  return <div><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || '—'}</dd></div>
 }
 
 function Breakdown({ data }: { data: Record<string, number> }) {
@@ -343,7 +343,7 @@ function Breakdown({ data }: { data: Record<string, number> }) {
   return (
     <div className="divide-y divide-slate-100">
       {rows.map(([k, v]) => (
-        <div key={k} className="flex items-center justify-between px-4 py-2 text-sm"><span className="text-slate-700">{k}</span><span className="font-semibold tabular-nums text-slate-900">{v}</span></div>
+        <div key={k} className="flex items-center justify-between px-4 py-2 text-sm"><span className="text-slate-700">{k}</span><span className="font-medium tabular-nums text-slate-900">{v}</span></div>
       ))}
     </div>
   )

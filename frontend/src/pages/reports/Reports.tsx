@@ -141,7 +141,7 @@ export default function Reports() {
   return (
     <PageFrame
       eyebrow="Assurance"
-      title="Reports / Exports"
+      title="Reports and exports"
       subtitle="Evidence-backed exports for auditors, reviewers, and ITAC control owners. Generated server-side from live backend data."
       actions={<ActionButton disabled={!allowed || filteredReports.length === 0 || Boolean(busy)} onClick={() => filteredReports[0] && run(filteredReports[0])}>{busy ? 'Generating…' : 'Download first result'}</ActionButton>}
     >
@@ -158,7 +158,7 @@ export default function Reports() {
         <div className="border-b border-slate-200 bg-slate-50/70 p-4">
           <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
             <div className="max-w-2xl">
-              <div className="text-sm font-semibold text-slate-900">Find the right evidence package</div>
+              <div className="text-sm font-medium text-slate-900">Find the right evidence package</div>
               <p className="mt-1 text-xs leading-5 text-slate-500">Search by report name, owner, evidence source, scope, or filename. Filters do not change backend data.</p>
             </div>
             <input
@@ -175,7 +175,7 @@ export default function Reports() {
                 type="button"
                 onClick={() => setCategory(item)}
                 className={cx(
-                  'rounded-md border px-3 py-1.5 text-xs font-semibold transition',
+                  'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
                   category === item ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
                 )}
               >
@@ -193,7 +193,7 @@ export default function Reports() {
               <article key={report.path} className="grid gap-4 p-4 xl:grid-cols-[minmax(0,1fr)_220px] xl:items-center">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-semibold text-slate-950">{report.title}</h3>
+                    <h3 className="text-sm font-medium text-slate-950">{report.title}</h3>
                     <Badge tone={categoryTone[report.category]}>{report.category}</Badge>
                     <Badge tone="slate">{report.format}</Badge>
                   </div>
@@ -205,7 +205,7 @@ export default function Reports() {
                   </dl>
                 </div>
                 <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Output file</div>
+                  <div className="text-xs font-medium text-slate-500">Output file</div>
                   <div className="mt-1 truncate text-sm font-medium text-slate-900">{report.filename}</div>
                   <div className="mt-3">
                     <ActionButton disabled={!report.perm || busy === report.path} onClick={() => run(report)}>
@@ -233,9 +233,9 @@ export default function Reports() {
 
 function ReportMetric({ label, value, detail }: { label: string; value: string | number; detail: string }) {
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</div>
-      <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-950">{value}</div>
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="text-xs font-medium text-slate-500">{label}</div>
+      <div className="mt-2 text-2xl font-medium tabular-nums text-slate-950">{value}</div>
       <div className="mt-1 text-xs leading-5 text-slate-500">{detail}</div>
     </div>
   )
@@ -244,7 +244,7 @@ function ReportMetric({ label, value, detail }: { label: string; value: string |
 function ReportFact({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <dt className="font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+      <dt className="font-medium text-slate-500">{label}</dt>
       <dd className="mt-1 leading-5 text-slate-700">{value}</dd>
     </div>
   )

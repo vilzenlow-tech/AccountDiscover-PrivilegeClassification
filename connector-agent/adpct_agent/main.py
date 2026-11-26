@@ -24,8 +24,9 @@ import sys
 import time
 from datetime import datetime, timezone
 from queue import Queue
+from pathlib import Path
 
-from .client import ConsoleClient, exponential_backoff
+from .client import AGENT_VERSION, ConsoleClient, exponential_backoff
 from .config import AgentConfig, get_config, save_config, update_from_console
 from .executor import JobExecutor
 
@@ -99,20 +100,21 @@ def ensure_enrolled(cfg: AgentConfig, client: ConsoleClient) -> bool:
 # ── Heartbeat ─────────────────────────────────────────────────────────────────
 
 def _build_health(cfg: AgentConfig, executor: JobExecutor) -> dict:
-    import psutil  # optional dependency
     cpu = memory_mb = disk_mb = None
     try:
+        import psutil  # optional dependency
         cpu = psutil.cpu_percent(interval=None)
         memory_mb = psutil.virtual_memory().used / (1024 * 1024)
         disk_mb = psutil.disk_usage("/").free / (1024 * 1024)
-    except ImportError:
+    except (ImportError, OSError):
         pass
+    from .scanners.registry import capabilities
     return {
         "agent_timestamp": datetime.now(timezone.utc).isoformat(),
-        "agent_version": "1.0.0",
+        "agent_version": AGENT_VERSION,
         "status": "running",
         "active_jobs": executor.active_job_count,
-        "queued_results": 0,
+        "queued_results": sum(1 for _ in Path(cfg.result_queue_dir).glob("*.result")),
         "cpu_percent": cpu,
         "memory_mb": memory_mb,
         "disk_free_mb": disk_mb,
@@ -121,6 +123,8 @@ def _build_health(cfg: AgentConfig, executor: JobExecutor) -> dict:
             "os_platform": platform.system(),
             "os_release": platform.release(),
             "python_version": sys.version,
+            "discovery_schema_version": 2,
+            "discovery_capabilities": capabilities(),
         },
     }
 
@@ -149,7 +153,7 @@ def run_agent() -> None:
     cfg = get_config()
     _setup_logging(cfg.log_level)
 
-    log.info("ADPCT Connector Agent v1.0.0 starting")
+    log.info("ADPCT Connector Agent v%s starting", AGENT_VERSION)
     log.info("Console: %s", cfg.console_url)
 
     client = ConsoleClient(cfg)
@@ -225,6 +229,11 @@ def run_agent() -> None:
                 log.warning("Job poll failed: %s", e)
 
         # ── 4. Upload buffered logs ────────────────────────────────────────
+        try:
+            from .bundle_runtime import flush_pending
+            flush_pending(executor)
+        except Exception as exc:
+            log.warning("Result queue retry failed (%s)", type(exc).__name__)
         _flush_logs(client)
 
         # ── Sleep until next heartbeat ─────────────────────────────────────

@@ -110,7 +110,7 @@ class TestConnectors:
             def resolve(self, _ref):
                 raise LookupError("missing")
 
-        monkeypatch.setattr("app.api.v1.connectors.get_vault", lambda: MissingVault())
+        monkeypatch.setattr("app.services.vault.get_vault", lambda backend=None: MissingVault())
         with TestSessionLocal() as db:
             asset = Asset(
                 hostname="connector-test-mongo.local",
@@ -154,7 +154,7 @@ class TestConnectors:
         import threading
 
         monkeypatch.setattr("app.api.v1.connectors.get_settings", lambda: type("Settings", (), {"collector_mode": "live"})())
-        monkeypatch.setattr("app.api.v1.connectors.get_vault", lambda: type("Vault", (), {"resolve": lambda _self, _ref: "secret"})())
+        monkeypatch.setattr("app.services.vault.get_vault", lambda backend=None: type("Vault", (), {"resolve": lambda _self, _ref: "secret"})())
 
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server.bind(("127.0.0.1", 0))

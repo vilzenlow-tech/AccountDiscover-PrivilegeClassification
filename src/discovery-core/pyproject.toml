@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adpct-discovery"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+oracle = ["oracledb>=2,<4"]
+mysql = ["PyMySQL>=1.1,<2"]
+mongodb = ["pymongo>=4.6,<5"]
+mssql = ["pymssql>=2.3,<3"]
+postgresql = ["psycopg[binary]>=3.1,<4"]
+redis = ["redis>=5,<7"]
+ssh = ["paramiko>=3.4,<5"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -45,7 +45,7 @@ from app.services.authentication import (
     policy_method,
     record_authentication_activity,
     rp_configuration,
-    throttle_login_options,
+    throttle_sign_in,
 )
 
 router = APIRouter(tags=["authentication"])
@@ -243,7 +243,7 @@ def delete_passkey(key_id: uuid.UUID, db: Session = Depends(get_db), principal=D
 def authentication_options(body: LoginOptionsInput, request: Request, db: Session = Depends(get_db)):
     enforce_method(db, "passkey")
     rp, _ = rp_configuration()
-    throttle_login_options(db, request.client.host if request.client else "unknown")
+    throttle_sign_in(db, request.client.host if request.client else "unknown", "passkey")
     user = db.query(User).filter_by(email=body.email, is_active=True).first()
     keys = db.query(Passkey).filter_by(user_id=user.id).all() if user else []
     # A random descriptor keeps unknown accounts from triggering discoverable login.

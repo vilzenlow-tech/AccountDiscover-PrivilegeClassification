@@ -25,6 +25,7 @@ from app.models.enums import (
 class AIXCollector(BaseCollector):
     platform = Platform.aix
     probes = ("lsuser", "lsgroup", "lsrole", "lsauth", "chuser_account_locked", "last")
+    account_enumeration_probes = ("lsuser",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         lsuser = {
@@ -125,48 +126,8 @@ class AIXCollector(BaseCollector):
                     entitlements=ents,
                 )
             )
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
-    def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
-        if not credential:
-            raise RuntimeError(f"Live scan of {target.hostname} requires a credential.")
-        from app.collectors._ssh import SSHRunner
-        port = target.port or 22
-        expected_fp = target.options.get("ssh_host_fingerprint")
-        with SSHRunner(hostname=target.ip_address or target.hostname, port=port,
-                       username=credential.username,
-                       password=credential.secret if credential.auth_method != "key" else None,
-                       pkey_str=credential.secret if credential.auth_method == "key" else None,
-                       expected_fingerprint=expected_fp or None) as ssh:
-            observed_fp = ssh.observed_fingerprint
-            lsuser_raw = ssh.run("lsuser -a id account_locked groups roles ALL 2>/dev/null || true").splitlines()
-            lsgroup_raw = ssh.run("lsgroup -a users ALL 2>/dev/null || true").splitlines()
-        probes_out = [probe("lsuser", "lsuser ALL", lsuser_raw)]
-        accounts = []
-        for line in lsuser_raw:
-            if not line.strip() or ":" not in line:
-                continue
-            name = line.split()[0]
-            attrs: dict[str, str] = {}
-            for token in line.split()[1:]:
-                if "=" in token:
-                    k, v = token.split("=", 1)
-                    attrs[k] = v
-            uid_i = int(attrs.get("id", 0))
-            locked = attrs.get("account_locked", "false").lower() in ("true", "1", "yes")
-            roles = [r for r in attrs.get("roles", "").split(",") if r]
-            enabled = EnabledStatus.locked if locked else EnabledStatus.enabled
-            interactive = InteractiveStatus.interactive
-            ents = []
-            if uid_i == 0:
-                ents.append(NormalizedEntitlement(kind="unix_uid0", name="root", source="lsuser", inherited=False, attributes={"uid": 0}))
-            for role in roles:
-                ents.append(NormalizedEntitlement(kind="aix_rbac_role", name=role, source="lsuser", inherited=False, attributes={"broad": "admin" in role.lower()}))
-            principal_type = PrincipalType.built_in if name == "root" else (PrincipalType.system if uid_i < 200 else PrincipalType.human)
-            accounts.append(NormalizedAccount(account_name=name, source_type="aix_local", principal_type=principal_type, auth_source=AuthSource.local, enabled_status=enabled, interactive_status=interactive, last_login=None, is_shared=False, password_never_expires=False, evidence_summary={"uid": uid_i, "locked": locked, "roles": roles}, entitlements=ents))
-        return CollectionResult(
-            platform=self.platform,
-            probes=probes_out,
-            accounts=accounts,
-            observed_ssh_fingerprint=observed_fp,
-        )
+    def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
+        from app.collectors._portable import collect_live
+        return collect_live(target, credential, source_type=getattr(self, "_source_type", None))

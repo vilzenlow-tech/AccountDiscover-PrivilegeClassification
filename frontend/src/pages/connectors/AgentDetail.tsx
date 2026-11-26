@@ -1,8 +1,12 @@
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import AgentScanForm from './AgentScanForm'
+import AgentJobResult from './AgentJobResult'
+import { useGetAgentCapabilitiesQuery, useGetAgentJobResultQuery } from '../../api/agentScanApi'
 import {
-  useAgentActionMutation, useGetAgentHeartbeatsQuery, useGetAgentJobsQuery, useGetAgentLogsQuery,
-  useGetAgentQuery, useGetAgentSettingsQuery, useRotateAgentTokenMutation, useUpdateAgentSettingsMutation,
+  useAgentActionMutation, useDispatchAgentJobMutation, useGetAgentHeartbeatsQuery, useGetAgentJobsQuery,
+  useGetAgentLogsQuery, useGetAgentQuery, useGetAgentSettingsQuery, useGetAssetsQuery,
+  useRotateAgentTokenMutation, useUpdateAgentSettingsMutation,
 } from '../../api/apiSlice'
 import type {
   ConnectorAgentHeartbeat, ConnectorAgentJob, ConnectorAgentLog, ConnectorAgentSettings,
@@ -36,14 +40,20 @@ export default function AgentDetail() {
   const navigate = useNavigate()
   const can = useCan()
   const agentQ = useGetAgentQuery(id, { pollingInterval: 15000 })
+  const assetsQ = useGetAssetsQuery({ enabled: true, limit: 500 })
+  const capabilitiesQ = useGetAgentCapabilitiesQuery(id, { pollingInterval: 15000 })
   const settingsQ = useGetAgentSettingsQuery(id)
-  const jobsQ = useGetAgentJobsQuery(id)
+  const jobsQ = useGetAgentJobsQuery(id, { pollingInterval: 5000 })
   const heartbeatsQ = useGetAgentHeartbeatsQuery(id)
   const logsQ = useGetAgentLogsQuery(id)
   const [agentAction, actionState] = useAgentActionMutation()
   const [updateSettings, settingsSave] = useUpdateAgentSettingsMutation()
   const [rotateToken, rotateState] = useRotateAgentTokenMutation()
+  const [dispatchJob] = useDispatchAgentJobMutation()
   const [editSettings, setEditSettings] = useState<ConnectorAgentSettings | null>(null)
+  const [createdJob, setCreatedJob] = useState<ConnectorAgentJob | null>(null)
+  const [selectedJobId, setSelectedJobId] = useState('')
+  const resultQ = useGetAgentJobResultQuery({ id, jobId: selectedJobId }, { skip: !selectedJobId, pollingInterval: 5000 })
   const [nowMs] = useState(() => Date.now())
 
   if (agentQ.isLoading) return <PageFrame eyebrow="Agent" title="Agent detail" subtitle="Loading…"><LoadingPanel /></PageFrame>
@@ -51,6 +61,7 @@ export default function AgentDetail() {
   const a = agentQ.data
   const s = settingsQ.data
   const latestHb = heartbeatsQ.data?.[0]
+  const currentCreatedJob = jobsQ.data?.items.find((job) => job.id === selectedJobId) ?? (createdJob?.id === selectedJobId ? createdJob : null)
 
   async function act(action: 'approve' | 'revoke' | 'enable' | 'disable') {
     if (action === 'revoke' && !confirm('Revoke this agent permanently? It will need to re-enroll.')) return
@@ -61,8 +72,8 @@ export default function AgentDetail() {
     await updateSettings({ id, body: editSettings }).unwrap().catch(() => {})
     setEditSettings(null)
   }
-
   const jobCols: Column<ConnectorAgentJob>[] = [
+    { key: 'id', header: 'Job / evidence', render: (j) => <button className="text-blue-700 underline" onClick={() => setSelectedJobId(j.id)}>{j.id.slice(0, 8)} · View result</button> },
     { key: 'type', header: 'Type', render: (j) => j.job_type },
     { key: 'status', header: 'Status', render: (j) => <StatusBadge value={j.status} /> },
     { key: 'progress', header: 'Progress', render: (j) => `${j.progress_pct}%${j.progress_message ? ` · ${j.progress_message}` : ''}` },
@@ -164,6 +175,23 @@ export default function AgentDetail() {
           </dl>
         </DataPanel>
       </div>
+
+      {can('connector:manage') && (
+        <DataPanel title="Run enrolled-agent discovery" detail="OS and database scans through this agent">
+          {assetsQ.isLoading || capabilitiesQ.isLoading ? <div className="p-4"><LoadingPanel /></div> : assetsQ.isError ? (
+            <div className="p-4"><ErrorState detail={apiErrorMessage(assetsQ.error)} onRetry={assetsQ.refetch} /></div>
+          ) : capabilitiesQ.isError ? (
+            <div className="p-4"><ErrorState detail={`Cannot load agent capabilities: ${apiErrorMessage(capabilitiesQ.error)}`} onRetry={capabilitiesQ.refetch} /></div>
+          ) : <AgentScanForm agent={a} assets={assetsQ.data?.items ?? []} capabilities={capabilitiesQ.data} onDispatch={async (body) => {
+            const job = await dispatchJob({ id, body }).unwrap()
+            setCreatedJob(job)
+            setSelectedJobId(job.id)
+            return job
+          }} />}
+          {(assetsQ.data?.total ?? 0) > 500 && <div className="px-4 pb-4"><InlineAlert tone="amber">Showing the first 500 enabled assets. Narrow your asset inventory if the target is missing.</InlineAlert></div>}
+        </DataPanel>
+      )}
+      {currentCreatedJob && <AgentJobResult job={currentCreatedJob} result={resultQ.currentData} resultError={resultQ.isError && !(resultQ.error && 'status' in resultQ.error && resultQ.error.status === 404) ? apiErrorMessage(resultQ.error) : undefined} />}
 
       <DataPanel title="Assigned jobs" detail={`${jobsQ.data?.total ?? 0} job(s)`}>
         {jobsQ.isLoading ? <div className="p-4"><LoadingPanel /></div> : jobsQ.isError ? <div className="p-4"><ErrorState detail={apiErrorMessage(jobsQ.error)} onRetry={jobsQ.refetch} /></div> : (

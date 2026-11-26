@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adpct-connector-agent"
+version = "2.0.0"
+description = "Bundled OS and database account discovery agent"
+requires-python = ">=3.11"
+dependencies = ["adpct-discovery==0.1.0", "requests>=2.31,<3", "urllib3>=2,<3", "cryptography>=42"]
+
+[project.optional-dependencies]
+windows = ["pywinrm>=0.4.3,<1"]
+unix = ["adpct-discovery[ssh]==0.1.0"]
+oracle = ["adpct-discovery[oracle]==0.1.0"]
+mysql = ["adpct-discovery[mysql]==0.1.0"]
+mongodb = ["adpct-discovery[mongodb]==0.1.0"]
+mssql = ["adpct-discovery[mssql]==0.1.0"]
+postgresql = ["adpct-discovery[postgresql]==0.1.0"]
+redis = ["adpct-discovery[redis]==0.1.0"]
+databases = ["adpct-discovery[oracle,mysql,mongodb,mssql,postgresql,redis]==0.1.0"]
+metrics = ["psutil>=5.9"]
+
+[project.scripts]
+adpct-agent = "adpct_agent.main:run_agent"
+
+[tool.setuptools.packages.find]
+include = ["adpct_agent*"]

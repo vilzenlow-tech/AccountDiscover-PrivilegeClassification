@@ -13,10 +13,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
  && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml ./
+COPY src/discovery-core /opt/discovery-core
+RUN pip install --no-cache-dir /opt/discovery-core
+
+COPY backend/pyproject.toml ./
 RUN pip install --no-cache-dir -e .
 
-COPY . .
+COPY backend .
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

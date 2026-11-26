@@ -171,7 +171,7 @@ try {
     @(Get-LocalUser | Select-Object Name, SID, Enabled, PasswordRequired,
       PasswordNeverExpires, LastLogon, Description, PasswordLastSet) |
     ConvertTo-Json -Depth 3 -Compress
-} catch { '[]' }
+} catch { Write-Error $_.Exception.Message; exit 1 }
 """.strip()
 
 _PS_GROUPS = r"""
@@ -265,7 +265,7 @@ try {
     @(Get-CimInstance Win32_Service | Where-Object { $_.StartName } |
       Select-Object Name, DisplayName, StartName, State, StartMode) |
     ConvertTo-Json -Depth 2 -Compress
-} catch { '[]' }
+} catch { Write-Error $_.Exception.Message; exit 1 }
 """.strip()
 
 _PS_TASKS = r"""
@@ -276,7 +276,7 @@ try {
         @{N='RunLevel'; E={$_.Principal.RunLevel.ToString()}},
         @{N='LogonType';E={$_.Principal.LogonType.ToString()}}) |
     ConvertTo-Json -Depth 2 -Compress
-} catch { '[]' }
+} catch { Write-Error $_.Exception.Message; exit 1 }
 """.strip()
 
 # Returns: { "SeInteractiveLogonRight": ["S-1-5-32-544", ...], ... }
@@ -658,6 +658,12 @@ class WindowsCollector(BaseCollector):
         "user_rights_assignment",
         "logon_type_history",
     )
+    account_enumeration_probes = (
+        "get_localusers",
+        "get_localgroups_members",
+        "services_runas",
+        "scheduled_tasks_runas",
+    )
 
     # ── Mock collection ───────────────────────────────────────────────────────
 
@@ -813,7 +819,7 @@ class WindowsCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = WindowsCollector._collect_policy_mock(target, users_raw)
-        return CollectionResult(platform=self.platform, probes=probe_results, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probe_results, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
     # ── Live collection ───────────────────────────────────────────────────────
 
@@ -846,24 +852,89 @@ class WindowsCollector(BaseCollector):
             operation_timeout_sec=int(target.options.get("winrm_op_timeout", 50)),
         )
 
-        def _run(script: str) -> list | dict | None:
-            r = session.run_ps(script)
+        warnings: list[str] = []
+        enumeration_complete = all(
+            target.wants_probe(key) for key in self.account_enumeration_probes
+        )
+
+        def _run(
+            script: str, label: str, *, account_identity_probe: bool = False
+        ) -> list | dict | None:
+            nonlocal enumeration_complete
+            try:
+                r = session.run_ps(script)
+            except Exception as exc:
+                if account_identity_probe:
+                    enumeration_complete = False
+                warnings.append(f"{label} failed: {str(exc)[:300]}")
+                return None
+            status_code = getattr(r, "status_code", 0)
+            if status_code not in (0, None):
+                if account_identity_probe:
+                    enumeration_complete = False
+                stderr = getattr(r, "std_err", b"")
+                detail = stderr.decode("utf-8", errors="replace").strip()
+                warnings.append(f"{label} failed (exit {status_code}): {detail[:300]}")
+                return None
             raw = r.std_out.decode("utf-8", errors="replace").strip()
             if not raw or raw.lower() in ("null", ""):
+                if account_identity_probe:
+                    enumeration_complete = False
+                    warnings.append(f"{label} returned no parseable account evidence")
                 return None
             try:
                 return json.loads(raw)
             except json.JSONDecodeError:
+                if account_identity_probe:
+                    enumeration_complete = False
+                warnings.append(f"{label} returned invalid JSON")
                 return None
 
-        users_raw = _run(_PS_USERS) or []
+        users_raw = (
+            _run(_PS_USERS, "Get-LocalUser", account_identity_probe=True) or []
+            if target.wants_probe("get_localusers")
+            else []
+        )
         if isinstance(users_raw, dict):
             users_raw = [users_raw]
+        elif not isinstance(users_raw, list):
+            enumeration_complete = False
+            warnings.append("Get-LocalUser returned a malformed account enumeration")
+            users_raw = []
+        malformed_users = [
+            user
+            for user in users_raw
+            if not isinstance(user, dict)
+            or not isinstance(user.get("Name"), str)
+            or not user["Name"].strip()
+        ]
+        if malformed_users:
+            enumeration_complete = False
+            warnings.append("Get-LocalUser returned malformed account records")
+            users_raw = [
+                user
+                for user in users_raw
+                if isinstance(user, dict)
+                and isinstance(user.get("Name"), str)
+                and user["Name"].strip()
+            ]
+        if not users_raw:
+            enumeration_complete = False
+            warnings.append("Get-LocalUser returned an empty account enumeration")
 
-        groups_data = _run(_PS_GROUPS) or {}
+        groups_data = (
+            _run(_PS_GROUPS, "Get-LocalGroupMember", account_identity_probe=True) or {}
+            if target.wants_probe("get_localgroups_members")
+            else {}
+        )
         if not isinstance(groups_data, dict):
             groups_data = {}
-        ad_groups_data = _run(_PS_AD_GROUPS) or {}
+        ad_groups_data = (
+            _run(_PS_AD_GROUPS, "ActiveDirectory group expansion", account_identity_probe=True)
+            or {}
+            if target.wants_probe("get_localgroups_members")
+            else {}
+        )
         if isinstance(ad_groups_data, dict) and ad_groups_data.get("groups"):
             groups = groups_data.setdefault("groups", {})
             errors = groups_data.setdefault("errors", {})
@@ -878,30 +949,59 @@ class WindowsCollector(BaseCollector):
                     expanded[group_name] = members
             if ad_groups_data.get("hostname") and not groups_data.get("hostname"):
                 groups_data["hostname"] = ad_groups_data["hostname"]
+        group_errors = groups_data.get("errors") or {}
+        expansion_errors = [
+            key
+            for key, members in (groups_data.get("expanded") or {}).items()
+            if members is None
+        ]
+        if group_errors:
+            enumeration_complete = False
+            warnings.append(
+                "Get-LocalGroupMember was partial: "
+                + ", ".join(sorted(str(key) for key in group_errors)[:10])
+            )
+        if expansion_errors:
+            enumeration_complete = False
+            warnings.append(
+                "Nested group expansion was partial: "
+                + ", ".join(sorted(str(key) for key in expansion_errors)[:10])
+            )
 
-        svcs_raw = _run(_PS_SERVICES) or []
+        svcs_raw = (
+            _run(_PS_SERVICES, "Get-CimInstance Win32_Service", account_identity_probe=True)
+            or []
+            if target.wants_probe("services_runas")
+            else []
+        )
         if isinstance(svcs_raw, dict):
             svcs_raw = [svcs_raw]
 
-        tasks_raw = _run(_PS_TASKS) or []
+        tasks_raw = (
+            _run(_PS_TASKS, "Get-ScheduledTask", account_identity_probe=True) or []
+            if target.wants_probe("scheduled_tasks_runas")
+            else []
+        )
         if isinstance(tasks_raw, dict):
             tasks_raw = [tasks_raw]
 
         # Interactive classification probes (best-effort; failures are silent)
         user_rights_data: dict = {}
         logon_types_data: dict = {}
-        try:
-            raw = _run(_PS_USER_RIGHTS)
-            if isinstance(raw, dict):
-                user_rights_data = raw
-        except Exception:
-            pass
-        try:
-            raw = _run(_PS_LOGON_TYPES)
-            if isinstance(raw, dict):
-                logon_types_data = raw
-        except Exception:
-            pass
+        if target.wants_probe("user_rights_assignment"):
+            try:
+                raw = _run(_PS_USER_RIGHTS, "user-right assignments")
+                if isinstance(raw, dict):
+                    user_rights_data = raw
+            except Exception:
+                pass
+        if target.wants_probe("logon_type_history"):
+            try:
+                raw = _run(_PS_LOGON_TYPES, "event logon types")
+                if isinstance(raw, dict):
+                    logon_types_data = raw
+            except Exception:
+                pass
 
         hostname: str = (
             groups_data.get("hostname")
@@ -915,6 +1015,10 @@ class WindowsCollector(BaseCollector):
             user_rights_data=user_rights_data,
             logon_types_data=logon_types_data,
         )
+        if target.selected_probe_keys is not None:
+            probe_results = [
+                result for result in probe_results if target.wants_probe(result.probe_key)
+            ]
         policies = []
         if target.options.get("collect_password_policy"):
             try:
@@ -937,7 +1041,14 @@ class WindowsCollector(BaseCollector):
                     collection_error=f"Policy collection failed: {str(exc)[:400]}",
                     confidence_score=0,
                 )]
-        return CollectionResult(platform=self.platform, probes=probe_results, accounts=accounts, password_policies=policies)
+        return CollectionResult(
+            platform=self.platform,
+            probes=probe_results,
+            accounts=accounts,
+            warnings=warnings,
+            account_enumeration_complete=enumeration_complete,
+            password_policies=policies,
+        )
 
     # ── Password policy collection ────────────────────────────────────────────
 
@@ -1498,6 +1609,7 @@ try {
                 last_login_source="Get-LocalUser.LastLogon",
                 password_last_changed=pwd_last_set,
                 never_logged_in=never_logged,
+                native_id=sid or None,
                 is_shared=(name in _BUILTIN_LOCAL_NAMES),
                 password_never_expires=pwd_never,
                 evidence_summary={
@@ -1578,6 +1690,7 @@ try {
                 last_login_source=None,
                 is_shared=(st == "windows_domain_group"),
                 password_never_expires=False,
+                native_id=sid or None,
                 evidence_summary={
                     "sid": sid,
                     "domain": domain,

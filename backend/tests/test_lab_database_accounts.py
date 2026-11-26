@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 import socket
+import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +15,9 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///./test_lab_database_accounts.db
 
 from app.collectors.base import Credential, Target
 from app.collectors.mongodb import MongoCollector
+from app.collectors.mssql import MSSQLCollector
 from app.collectors.mysql import MySQLCollector
+from app.collectors.redis_db import RedisCollector
 from app.models.enums import InteractiveStatus, Platform, PrincipalType
 
 
@@ -225,3 +229,127 @@ def test_database_lab_login_events_are_normalized():
     assert mysql_login.isoformat() == "2026-06-11T08:00:00+00:00"
     assert mongo_login is not None
     assert mongo_login.isoformat() == "2026-06-11T08:00:00+00:00"
+
+
+def test_mssql_live_scan_collects_database_users_and_role_memberships(monkeypatch):
+    class Cursor:
+        def __init__(self):
+            self.sql = ""
+            self.database = "master"
+
+        def execute(self, sql):
+            self.sql = sql
+            if sql.startswith("USE "):
+                self.database = sql[5:-1].replace("]]", "]")
+
+        def fetchall(self):
+            if "FROM sys.server_principals sp" in self.sql:
+                return [{"name": "app_login", "type_desc": "SQL_LOGIN", "is_disabled": False,
+                         "default_database_name": "App]DB", "last_session_login": None,
+                         "password_last_set": None, "is_policy_checked": True,
+                         "is_expiration_checked": True}]
+            if "FROM sys.server_role_members" in self.sql:
+                return []
+            if "FROM sys.databases" in self.sql:
+                return [{"name": "App]DB", "state_desc": "ONLINE"}]
+            if "FROM sys.database_principals dp" in self.sql:
+                return [
+                    {"user_name": "app_user", "user_type": "SQL_USER",
+                     "authentication_type": "INSTANCE", "login_name": "app_login",
+                     "role_name": "db_owner"},
+                    {"user_name": "contained_user", "user_type": "SQL_USER",
+                     "authentication_type": "DATABASE", "login_name": None,
+                     "role_name": "db_datareader"},
+                ]
+            raise AssertionError(self.sql)
+
+    class Connection:
+        def __init__(self):
+            self.cursor_obj = Cursor()
+            self.closed = False
+
+        def cursor(self, as_dict=False):
+            assert as_dict is True
+            return self.cursor_obj
+
+        def close(self):
+            self.closed = True
+
+    connection = Connection()
+    monkeypatch.setitem(sys.modules, "pymssql", SimpleNamespace(connect=lambda **kwargs: connection))
+    result = MSSQLCollector().collect_live(
+        Target("mssql", "dbhost", "192.0.2.1", None, 1433, Platform.mssql, {}),
+        Credential(username="scanner", auth_method="password", secret="test-only"),
+    )
+
+    assert connection.closed
+    assert connection.cursor_obj.database == "App]DB"  # escaped USE identifier
+    assert {p.probe_key for p in result.probes} == {
+        "server_principals", "server_role_members", "databases", "db_users_roles"
+    }
+    assert not result.warnings
+    assert len(result.probes[-1].output["App]DB"]) == 2
+    accounts = {account.account_name: account for account in result.accounts}
+    assert {"app_login", "App]DB/app_user", "App]DB/contained_user"} <= set(accounts)
+    for name in ("app_login", "App]DB/app_user"):
+        assert any(e.kind == "mssql_db_role" and e.name == "db_owner"
+                   and e.scope == "App]DB" and e.attributes["high_risk"]
+                   for e in accounts[name].entitlements)
+    assert accounts["App]DB/contained_user"].evidence_summary["mapped_login"] is None
+
+
+def test_mssql_database_read_failure_is_reported_as_partial_scan():
+    from app.collectors.mssql_database_roles import collect_database_roles
+
+    class Cursor:
+        def execute(self, sql):
+            if sql.startswith("USE "):
+                raise RuntimeError("database access denied")
+
+        def fetchall(self):
+            return [{"name": "PrivateDB"}]
+
+    class Connection:
+        rolled_back = False
+
+        def rollback(self):
+            self.rolled_back = True
+
+    connection = Connection()
+    probes, accounts, login_roles, warnings = collect_database_roles(connection, Cursor())
+    assert probes[-1].exit_code == 1
+    assert "PrivateDB" in probes[-1].output
+    assert accounts == [] and login_roles == {}
+    assert warnings and connection.rolled_back
+
+
+def test_redis_named_acl_user_authenticates_with_password(monkeypatch):
+    class AuthenticatedRedis:
+        def __init__(self, *, username, password, **_kwargs):
+            if username != "scanner" or password != "test-only":
+                raise PermissionError("Redis ACL authentication failed")
+
+        def info(self, section):
+            assert section == "server"
+            return {"redis_version": "7.2.4"}
+
+        def acl_list(self):
+            return ["user scanner on #testhash ~* +acl|list +acl|whoami +info +config|get"]
+
+        def acl_whoami(self):
+            return "scanner"
+
+        def config_get(self, key):
+            assert key == "requirepass"
+            return {}
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=AuthenticatedRedis))
+    result = RedisCollector().collect_live(
+        Target("redis-acl", "redis", "127.0.0.1", None, 6379, Platform.redis, {}),
+        Credential(username="scanner", auth_method="password", secret="test-only"),
+    )
+
+    assert [account.account_name for account in result.accounts] == ["scanner"]

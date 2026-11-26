@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Account Discovery and Privilege Classification Tool - backend"
 requires-python = ">=3.11"
 dependencies = [
+    "adpct-discovery==0.1.0",
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
     "pydantic>=2.7",
@@ -43,6 +44,7 @@ dependencies = [
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",
+    "time-machine>=2.14",
     "ruff>=0.5",
     "mypy>=1.10",
     "types-requests",

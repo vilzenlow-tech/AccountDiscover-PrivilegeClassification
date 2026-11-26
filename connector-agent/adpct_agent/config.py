@@ -1,10 +1,10 @@
-"""Connector agent configuration — loaded from encrypted local cache + env vars.
+"""Connector agent configuration — loaded from permission-protected local cache + env vars.
 
 Env vars (required at first boot):
   CONSOLE_URL            - https://your-console.internal
   REGISTRATION_TOKEN     - one-time enrollment token (only needed at first run)
 
-After enrollment, CONNECTOR_ID and TOKEN are persisted to the encrypted cache.
+After enrollment, CONNECTOR_ID and TOKEN are persisted to the permission-protected cache.
 """
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ class AgentConfig:
     # Storage
     offline_queue_max_mb: int = 500
     result_retention_hours: int = 72
+    result_queue_dir: str = str(_BASE_DIR / "queue")
 
     # TLS / proxy
     verify_tls: bool = True
@@ -59,6 +60,9 @@ class AgentConfig:
     # Scope
     allowed_scan_profiles: list[str] = field(default_factory=list)
     allowed_scan_modes: list[str] = field(default_factory=lambda: ["safe"])
+    allowed_environments: list[str] = field(default_factory=list)
+    allowed_tags: list[str] = field(default_factory=list)
+    denied_tags: list[str] = field(default_factory=list)
     max_targets_per_job: int = 100
 
 
@@ -136,6 +140,9 @@ def update_from_console(cfg: AgentConfig, console_cfg: dict) -> None:
         sc = console_cfg["scope"]
         cfg.allowed_scan_profiles = sc.get("allowed_scan_profiles", cfg.allowed_scan_profiles)
         cfg.allowed_scan_modes = sc.get("allowed_scan_modes", cfg.allowed_scan_modes)
+        cfg.allowed_environments = sc.get("allowed_environments", cfg.allowed_environments)
+        cfg.allowed_tags = sc.get("allowed_tags", cfg.allowed_tags)
+        cfg.denied_tags = sc.get("denied_tags", cfg.denied_tags)
         cfg.max_targets_per_job = sc.get("max_targets_per_job", cfg.max_targets_per_job)
     if console_cfg.get("is_enabled") is False:
         log.warning("Console has disabled this connector — pausing job execution")

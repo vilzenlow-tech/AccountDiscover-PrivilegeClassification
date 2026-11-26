@@ -10,6 +10,7 @@ import platform
 import socket
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -19,7 +20,7 @@ from .config import AgentConfig
 
 log = logging.getLogger("adpct.client")
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "2.0.0"
 
 
 def _sanitize_token(token: str) -> str:
@@ -155,6 +156,32 @@ class ConsoleClient:
         )
         r.raise_for_status()
         return r.json()
+
+    def get_job_status(self, job_id: str) -> dict:
+        """Read cancellation state without racing terminal status with a progress PATCH."""
+        response = self._session.get(
+            self._url(f"/connector-agents/{self.cfg.connector_id}/jobs/{job_id}/status"),
+            headers=self._headers(), timeout=15,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def resolve_job_credential(self, job_id: str, asset_id: str) -> dict:
+        """Fetch the assigned active job's credential transiently, never cache it."""
+        destination = urlsplit(self.cfg.console_url)
+        local_http = destination.scheme == "http" and destination.hostname in {"localhost", "127.0.0.1", "::1"}
+        verified_https = destination.scheme == "https" and bool(self._session.verify)
+        if not (local_http or verified_https):
+            raise ValueError("Credential resolution requires verified HTTPS (or loopback development)")
+        response = self._session.post(
+            self._url(f"/connector-agents/{self.cfg.connector_id}/jobs/{job_id}/credentials/resolve"),
+            json={"asset_id": asset_id}, headers=self._headers(), timeout=15,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        if response.status_code >= 300:
+            raise ValueError("Credential resolution redirects are not allowed")
+        return response.json()
 
     # ── Result upload (chunked) ───────────────────────────────────────────────
 

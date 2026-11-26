@@ -93,7 +93,7 @@ export default function AccountsList() {
   return (
     <PageFrame
       eyebrow="Account governance"
-      title="Account Workbench"
+      title="Account workbench"
       subtitle="Review discovered identities, privilege classification, activity, and evidence across every platform."
       actions={
         <div className="flex flex-wrap gap-2">

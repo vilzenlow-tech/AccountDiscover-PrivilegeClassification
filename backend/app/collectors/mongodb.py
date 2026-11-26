@@ -54,7 +54,10 @@ def _classify_mongo_principal(username: str) -> PrincipalType:
 
 class MongoCollector(BaseCollector):
     platform = Platform.mongodb
-    probes = ("list_users", "get_roles", "list_databases")
+    # Probe keys match the shared live collector (adpct_discovery) so mock and
+    # live scans speak one vocabulary.
+    probes = ("usersInfo", "get_roles", "list_databases")
+    account_enumeration_probes = ("usersInfo",)
 
     @staticmethod
     def _interactive_status_for_principal(principal_type: PrincipalType) -> InteractiveStatus:
@@ -152,7 +155,7 @@ class MongoCollector(BaseCollector):
         }
 
         probes_out = [
-            probe("list_users", "db.adminCommand({usersInfo:1,showPrivileges:true})", all_users),
+            probe("usersInfo", "db.adminCommand({usersInfo:1,showPrivileges:true})", all_users),
             probe("get_roles", "db.adminCommand({rolesInfo:1,showPrivileges:true})", custom_roles),
             probe(
                 "list_databases",
@@ -210,91 +213,11 @@ class MongoCollector(BaseCollector):
         policies = []
         if target.options.get("collect_password_policy"):
             policies = MongoCollector._collect_policy_mock(target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True, password_policies=policies)
 
-    def collect_live(self, target: Target, credential: "Credential | None") -> CollectionResult:
-        if not credential:
-            raise RuntimeError(f"Live MongoDB scan of {target.hostname} requires a credential.")
-        from pymongo import MongoClient
-        from urllib.parse import quote_plus
-        port = target.port or 27017
-        host = target.ip_address or target.hostname
-        uri = f"mongodb://{quote_plus(credential.username)}:{quote_plus(credential.secret or '')}@{host}:{port}/admin?authSource=admin&connectTimeoutMS=20000&serverSelectionTimeoutMS=20000"
-        client = MongoClient(uri)
-        raw_auth_mechs: list[str] = []
-        raw_ldap_enabled: bool = False
-        raw_policy_error: str | None = None
-        lab_login_events: dict[str, datetime] = {}
-        try:
-            users_info = client.admin.command({"usersInfo": {"forAllDBs": True}, "showCredentials": False, "showPrivileges": False})
-            users = users_info.get("users", [])
-
-            try:
-                for event in client["adpct_lab_app"]["adpct_lab_account_login_events"].find(
-                    {}, {"_id": 0, "account_name": 1, "last_login_at": 1}
-                ):
-                    login_at = MongoCollector._coerce_lab_login_event(event.get("last_login_at"))
-                    if login_at:
-                        lab_login_events[str(event.get("account_name"))] = login_at
-            except Exception:
-                lab_login_events = {}
-
-            if target.options.get("collect_password_policy"):
-                # Auth mechanisms (available on all editions)
-                try:
-                    result = client.admin.command({"getParameter": 1, "authenticationMechanisms": 1})
-                    raw_auth_mechs = result.get("authenticationMechanisms", [])
-                except Exception as exc:
-                    raw_policy_error = f"getParameter authenticationMechanisms: {exc}"
-
-                # LDAP (enterprise only; silently absent on Community)
-                try:
-                    ldap_result = client.admin.command({"getParameter": 1, "ldapTransportSecurity": 1})
-                    raw_ldap_enabled = "ldapTransportSecurity" in ldap_result
-                except Exception:
-                    pass
-        finally:
-            client.close()
-
-        probes_out = [probe("usersInfo", "db.adminCommand({usersInfo:{forAllDBs:true}})", [str(u.get("user")) for u in users])]
-        accounts = []
-        admin_critical_names = {"root", "userAdminAnyDatabase", "dbAdminAnyDatabase", "clusterAdmin", "readWriteAnyDatabase"}
-        for u in users:
-            username = u.get("user", "")
-            auth_db = u.get("db", "admin")
-            roles = u.get("roles", [])
-            ents = [
-                NormalizedEntitlement(
-                    kind="mongo_role", name=r.get("role", ""), scope=r.get("db", ""),
-                    source="usersInfo",
-                    attributes={
-                        "admin_critical": r.get("role", "") in admin_critical_names,
-                        "any_db": r.get("db", "") == "admin",
-                    },
-                )
-                for r in roles
-            ]
-            principal_type = _classify_mongo_principal(username)
-            account_name = f"{username}@{auth_db}"
-            last_login = lab_login_events.get(account_name)
-            accounts.append(NormalizedAccount(
-                account_name=account_name, source_type="mongodb",
-                principal_type=principal_type,
-                auth_source=AuthSource.db_native,
-                enabled_status=EnabledStatus.enabled,
-                interactive_status=MongoCollector._interactive_status_for_principal(principal_type),
-                last_login=last_login,
-                last_login_source="adpct_lab_app.adpct_lab_account_login_events" if last_login else None,
-                never_logged_in=False if last_login else None,
-                is_shared=False, password_never_expires=False,
-                evidence_summary={"auth_db": auth_db, "roles": [r.get("role") for r in roles]},
-                entitlements=ents,
-            ))
-
-        policies = []
-        if target.options.get("collect_password_policy"):
-            policies = MongoCollector._collect_policy_live(raw_auth_mechs, raw_ldap_enabled, raw_policy_error, target)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, password_policies=policies)
+    def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
+        from app.collectors._portable import collect_live
+        return collect_live(target, credential, source_type=getattr(self, "_source_type", None))
 
     @staticmethod
     def _collect_policy_live(

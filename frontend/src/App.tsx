@@ -1,7 +1,7 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppShell } from './components/AppShell'
-import { PageFrame, UnavailableState } from './components/ui'
+import { LoadingPanel, PageFrame, UnavailableState } from './components/ui'
 import Dashboard from './pages/Dashboard'
 import AssetsList from './pages/AssetsList'
 import AssetDetail from './pages/assets/AssetDetail'
@@ -24,6 +24,10 @@ import UserManagement from './pages/users/UserManagement'
 import { ChangePasswordPage, LoginPage } from './pages/Auth'
 import { fetchMe, logout, selectAuth } from './store/authSlice'
 import { useAppDispatch, useAppSelector } from './store/hooks'
+
+const LifecycleEvents = lazy(() => import('./pages/lifecycle/LifecycleEvents'))
+const ExpectedAccounts = lazy(() => import('./pages/lifecycle/ExpectedAccounts'))
+const ReportSchedules = lazy(() => import('./pages/reports/ReportSchedules'))
 
 export default function App() {
   return (
@@ -58,7 +62,7 @@ function ProtectedConsole() {
   )
 }
 
-function ConsoleRoutes() {
+export function ConsoleRoutes() {
   return (
     <Routes>
       <Route index element={<Dashboard />} />
@@ -69,6 +73,21 @@ function ConsoleRoutes() {
       <Route path="scans/:id" element={<ScanDetail />} />
       <Route path="accounts" element={<AccountsList />} />
       <Route path="accounts/:id" element={<AccountDetail />} />
+      <Route path="lifecycle" element={(
+        <Suspense fallback={<LoadingPanel label="Loading account lifecycle…" />}>
+          <LifecycleEvents />
+        </Suspense>
+      )} />
+      <Route path="expected-accounts" element={(
+        <Suspense fallback={<LoadingPanel label="Loading expected accounts…" />}>
+          <ExpectedAccounts />
+        </Suspense>
+      )} />
+      <Route path="report-schedules" element={(
+        <Suspense fallback={<LoadingPanel label="Loading scheduled reports…" />}>
+          <ReportSchedules />
+        </Suspense>
+      )} />
       <Route path="findings" element={<FindingsList />} />
       <Route path="password-policy" element={<PasswordPolicy />} />
       <Route path="connectors" element={<ConnectorsAgents />} />
@@ -87,8 +106,8 @@ function ConsoleRoutes() {
 
 function Pending({ title, note }: { title: string; note: string }) {
   return (
-    <PageFrame eyebrow="Module" title={title} subtitle="This module is part of the staged frontend redesign.">
-      <UnavailableState title={`${title} — pending redesign`} detail={note} />
+    <PageFrame eyebrow="Module" title={title} subtitle="The requested page is not part of this console.">
+      <UnavailableState title={title} detail={note} />
     </PageFrame>
   )
 }

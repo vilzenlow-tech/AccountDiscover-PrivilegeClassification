@@ -47,6 +47,7 @@ class RedisCollector(BaseCollector):
     platform = Platform.redis
 
     probes = ("acl_list", "acl_whoami", "info_server", "config_requirepass")
+    account_enumeration_probes = ("acl_list",)
 
     def collect_mock(self, target: Target) -> CollectionResult:
         acl_list = [
@@ -73,58 +74,11 @@ class RedisCollector(BaseCollector):
         ]
 
         accounts = _parse_acl_list(acl_list, source=target.hostname)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts, account_enumeration_complete=True)
 
     def collect_live(self, target: Target, credential: Credential | None) -> CollectionResult:
-        try:
-            import redis as redis_lib
-        except ImportError:
-            raise RuntimeError(
-                "redis package is not installed. "
-                "Add 'redis>=5.0' to pyproject.toml."
-            ) from None
-
-        host = target.ip_address or target.hostname
-        port = target.port or 6379
-        password = credential.secret if credential else None
-        username = credential.username if credential and credential.auth_method != "password" else None
-
-        r = redis_lib.Redis(
-            host=host, port=port,
-            username=username, password=password,
-            socket_timeout=20, decode_responses=True,
-        )
-        try:
-            server_info = r.info("server")
-            redis_version = server_info.get("redis_version", "0.0.0")
-            major = int(redis_version.split(".")[0])
-
-            if major >= 6:
-                # ACL system available
-                acl_list_raw = r.acl_list()
-                acl_whoami = r.acl_whoami()
-            else:
-                # Legacy single-password mode; synthesise a 'default' user entry
-                acl_list_raw = ["user default on nopass ~* +@all"]
-                acl_whoami = "default"
-
-            try:
-                config_pass = r.config_get("requirepass")
-            except Exception:
-                config_pass = {}
-
-        finally:
-            r.close()
-
-        probes_out = [
-            probe("acl_list",          "ACL LIST",              acl_list_raw),
-            probe("acl_whoami",        "ACL WHOAMI",            acl_whoami),
-            probe("info_server",       "INFO server",           server_info),
-            probe("config_requirepass","CONFIG GET requirepass", config_pass),
-        ]
-
-        accounts = _parse_acl_list(acl_list_raw, source=target.hostname)
-        return CollectionResult(platform=self.platform, probes=probes_out, accounts=accounts)
+        from app.collectors._portable import collect_live
+        return collect_live(target, credential, source_type=getattr(self, "_source_type", None))
 
 
 def _parse_acl_list(acl_list: list[str], source: str) -> list[NormalizedAccount]:

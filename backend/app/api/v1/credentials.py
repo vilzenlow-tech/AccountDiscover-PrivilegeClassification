@@ -8,14 +8,42 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.config import PRODUCTION_LIKE_ENVS, get_settings
 from app.models.connector import Credential
+from app.models.enums import VaultBackend
 from app.schemas.common import Page
 from app.schemas.connector import CredentialIn, CredentialOut
 from app.security import Principal, require_roles
 from app.services.audit import log_action
-from app.services.vault import get_vault
+from app.services.vault import get_vault, parse_hashicorp_ref
 
 router = APIRouter(prefix="/credentials", tags=["credentials"])
+
+
+def _validate_backend_rules(body: CredentialIn) -> None:
+    """Reject credential bodies the configured vault backends cannot honour."""
+    env = get_settings().env
+    if body.vault_backend == VaultBackend.local and env in PRODUCTION_LIKE_ENVS:
+        raise HTTPException(
+            400, f"The local vault backend is not permitted when APP_ENV={env}"
+        )
+    if body.vault_backend not in (VaultBackend.local, VaultBackend.hashicorp) and env in PRODUCTION_LIKE_ENVS:
+        raise HTTPException(
+            400,
+            f"The {body.vault_backend.value} vault backend is not implemented; "
+            f"use hashicorp when APP_ENV={env}",
+        )
+    if body.vault_backend == VaultBackend.hashicorp:
+        try:
+            parse_hashicorp_ref(body.vault_ref)
+        except ValueError as exc:
+            raise HTTPException(422, f"Invalid HashiCorp vault_ref: {exc}") from None
+        if body.secret_material:
+            raise HTTPException(
+                400,
+                "secret_material is only accepted for the local vault backend; "
+                "store HashiCorp secrets in Vault itself",
+            )
 
 
 @router.get("", response_model=Page[CredentialOut])
@@ -37,9 +65,10 @@ def create_credential(
     db: Session = Depends(get_db),
     p: Principal = Depends(require_roles("admin", "security_analyst")),
 ):
+    _validate_backend_rules(body)
     # If local vault and secret_material provided, store it.
     if body.secret_material and body.vault_backend.value == "local":
-        vault = get_vault()
+        vault = get_vault(VaultBackend.local)
         if hasattr(vault, "store"):
             vault.store(body.vault_ref, body.secret_material.get_secret_value())
 
@@ -84,9 +113,10 @@ def update_credential(
     c = db.query(Credential).filter(Credential.id == cred_id).first()
     if not c:
         raise HTTPException(404, "Credential not found")
+    _validate_backend_rules(body)
 
     if body.secret_material and body.vault_backend.value == "local":
-        vault = get_vault()
+        vault = get_vault(VaultBackend.local)
         if hasattr(vault, "store"):
             vault.store(body.vault_ref, body.secret_material.get_secret_value())
 

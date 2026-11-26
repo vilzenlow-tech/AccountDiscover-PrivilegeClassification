@@ -96,7 +96,7 @@ export default function TagsAdmin() {
   return (
     <PageFrame
       eyebrow="Governance metadata"
-      title="Tags / Applications"
+      title="Tags and applications"
       subtitle="Application, environment, and ownership tags used for scoping scans, filtering, and reporting."
       actions={manage ? <ActionButton variant="primary" onClick={() => { setActiveTab('registry'); setShowCreate((s) => !s) }}>{showCreate && activeTab === 'registry' ? 'Close' : 'New tag'}</ActionButton> : undefined}
     >
@@ -117,11 +117,11 @@ export default function TagsAdmin() {
                 type="button"
                 onClick={() => setActiveTab(tab.key)}
                 className={cx(
-                  'rounded-lg border px-4 py-3 text-left transition',
+                  'rounded-lg border px-4 py-3 text-left transition-colors',
                   activeTab === tab.key ? 'border-blue-600 bg-white shadow-sm ring-1 ring-blue-100' : 'border-transparent hover:border-slate-200 hover:bg-white',
                 )}
               >
-                <span className={cx('block text-sm font-semibold', activeTab === tab.key ? 'text-blue-700' : 'text-slate-800')}>{tab.label}</span>
+                <span className={cx('block text-sm font-medium', activeTab === tab.key ? 'text-blue-700' : 'text-slate-800')}>{tab.label}</span>
                 <span className="mt-0.5 block text-xs text-slate-500">{tab.detail}</span>
               </button>
             ))}
@@ -170,7 +170,7 @@ export default function TagsAdmin() {
                         <NativeSelect value={assignTagId} options={tags.map((t) => ({ value: t.id, label: t.tag_name }))} onChange={setAssignTagId} placeholder="Select tag…" />
                       </Field>
                       <div className="mt-4 rounded-md bg-white p-3 text-xs text-slate-500">
-                        <span className="font-semibold text-slate-700">{assignAssetIds.length}</span> asset(s) selected from {assets.length} available.
+                        <span className="font-medium text-slate-700">{assignAssetIds.length}</span> asset(s) selected from {assets.length} available.
                       </div>
                     </div>
                     <Field label="Assets" hint="Search narrows the selectable list without losing current selections.">
@@ -180,7 +180,7 @@ export default function TagsAdmin() {
                         <ActionButton variant="ghost" disabled={!assignAssetIds.length} onClick={clearVisibleBulkAssets}>Clear visible</ActionButton>
                       </div>
                       <p className="mb-2 text-xs font-medium text-slate-500">{bulkAssets.length} of {assets.length} asset(s) visible</p>
-                      <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                      <div className="max-h-[28rem] overflow-y-auto rounded-xl border border-slate-200 bg-white">
                         {bulkAssets.length ? bulkAssets.map((a) => (
                           <label key={a.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-slate-100 px-3 py-3 text-sm last:border-0 hover:bg-slate-50">
                             <input type="checkbox" checked={assignAssetIds.includes(a.id)} onChange={() => setAssignAssetIds((s) => s.includes(a.id) ? s.filter((x) => x !== a.id) : [...s, a.id])} />
@@ -238,10 +238,10 @@ function SummaryCard({ label, value, detail, tone }: { label: string; value: num
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</span>
-        <span className={cx('rounded-full border px-2 py-0.5 text-xs font-semibold', accents[tone])}>{detail}</span>
+        <span className="text-xs font-medium text-slate-500">{label}</span>
+        <span className={cx('rounded-full border px-2 py-0.5 text-xs font-medium', accents[tone])}>{detail}</span>
       </div>
-      <div className="mt-3 text-3xl font-semibold tabular-nums text-slate-950">{value}</div>
+      <div className="mt-3 text-3xl font-medium tabular-nums text-slate-950">{value}</div>
     </div>
   )
 }

@@ -142,12 +142,13 @@ def test_enrollment_has_no_settings_access_or_refresh(setup):
     assert not response.json()["enrollment_required"]
 
 
-def test_disabled_password_method_cannot_lock_passkey_account(setup):
+def test_disabled_password_method_cannot_lock_passkey_account(setup, freezer):
     client, factory = setup
     admin = login(client)
     device, _ = register(client, admin)
     client.put("/api/v1/settings/authentication", headers=headers(admin), json={"method": "passkey"})
     for _ in range(11):
+        freezer.tick(60)  # this test is about lockout, not the per-minute sign-in budget
         response = client.post("/api/v1/auth/login", json={"email": "admin@test.local", "password": "wrong"})
         assert response.status_code == 403
     with factory() as db:
@@ -319,3 +320,86 @@ def test_activity_migration_assigns_an_occurrence_default(monkeypatch):
 
     occurred_at = next(column for column in created["authentication_activities"] if column.name == "occurred_at")
     assert occurred_at.server_default is not None
+
+
+def load_authentication_migration(filename, connection):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).parents[1] / "alembic" / "versions" / filename
+    spec = spec_from_file_location(filename, path)
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    migration.op = Operations(MigrationContext.configure(connection))
+    return migration
+
+
+def create_migrated_passkeys(connection, *, legacy=False):
+    import sqlalchemy as sa
+
+    connection.exec_driver_sql("CREATE TABLE users (id VARCHAR(36) PRIMARY KEY)")
+    migration = load_authentication_migration("0014_passkey_authentication.py", connection)
+    if legacy:
+        # Model the schema shipped before the default fix, using real migration DDL.
+        original_create = migration.op.create_table
+
+        def without_default(name, *columns, **kwargs):
+            if name == "passkeys":
+                for column in columns:
+                    if isinstance(column, sa.Column) and column.name == "created_at":
+                        column.server_default = None
+            return original_create(name, *columns, **kwargs)
+
+        migration.op.create_table = without_default
+    migration.upgrade()
+
+
+def insert_migrated_passkey(connection):
+    from app.models.authentication import Passkey
+
+    with sessionmaker(bind=connection)() as db:
+        key = Passkey(user_id=uuid.uuid4(), credential_id=uuid.uuid4().bytes,
+                      public_key=b"public-key", sign_count=0, name="Migration key")
+        db.add(key)
+        db.flush()
+        assert isinstance(key.created_at, datetime)
+        db.commit()
+
+
+def test_passkey_fresh_migration_supports_orm_registration():
+    with create_engine("sqlite://").begin() as connection:
+        create_migrated_passkeys(connection)
+        insert_migrated_passkey(connection)
+
+
+@pytest.mark.parametrize("foreign_keys", [False, True])
+def test_passkey_repair_preserves_activity_and_guards_sqlite_foreign_keys(foreign_keys):
+    from sqlalchemy import inspect
+    from sqlalchemy.exc import IntegrityError
+
+    with create_engine("sqlite://").begin() as connection:
+        connection.exec_driver_sql(f"PRAGMA foreign_keys = {int(foreign_keys)}")
+        create_migrated_passkeys(connection, legacy=True)
+        connection.exec_driver_sql("INSERT INTO users VALUES ('user')")
+        connection.exec_driver_sql("INSERT INTO passkeys (id,user_id,credential_id,public_key,sign_count,name,created_at) "
+                                   "VALUES ('key','user',X'01',X'02',0,'Existing',CURRENT_TIMESTAMP)")
+        connection.exec_driver_sql("CREATE TABLE authentication_activities (id TEXT PRIMARY KEY, "
+                                   "passkey_id TEXT REFERENCES passkeys(id) ON DELETE SET NULL)")
+        connection.exec_driver_sql("INSERT INTO authentication_activities VALUES ('activity','key')")
+        migration = load_authentication_migration("0017_passkey_created_at_default.py", connection)
+        if foreign_keys:
+            with pytest.raises(RuntimeError, match="foreign_keys"):
+                migration.upgrade()
+        else:
+            migration.upgrade()
+            assert inspect(connection).get_columns("passkeys")[6]["default"] is not None
+            insert_migrated_passkey(connection)
+            migration.downgrade()
+        columns = {column["name"]: column for column in inspect(connection).get_columns("passkeys")}
+        assert columns["created_at"]["default"] is None
+        assert connection.exec_driver_sql("SELECT passkey_id FROM authentication_activities WHERE id='activity'").scalar_one() == "key"
+        assert connection.exec_driver_sql("SELECT name FROM passkeys WHERE id='key'").scalar_one() == "Existing"
+        assert not inspect(connection).has_table("_alembic_tmp_passkeys")
+        with pytest.raises(IntegrityError, match="created_at"):
+            connection.exec_driver_sql("INSERT INTO passkeys (id,user_id,credential_id,public_key,sign_count,name) "
+                                       "VALUES ('missing','user',X'03',X'04',0,'Missing timestamp')")

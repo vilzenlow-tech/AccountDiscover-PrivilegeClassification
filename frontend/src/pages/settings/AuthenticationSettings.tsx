@@ -44,7 +44,7 @@ export default function AuthenticationSettings() {
   }
 
   if (!allowed) return <ErrorState title="Administrator access required" detail="Only administrators can change application authentication settings." />
-  return <PageFrame eyebrow="Administration" title="Application authentication" subtitle="Choose how users authenticate to this application. This setting applies to every application account." actions={<Link to="/my-passkeys" className="text-sm font-semibold text-blue-700 underline">Manage my passkeys</Link>}>
+  return <PageFrame eyebrow="Administration" title="Application authentication" subtitle="Choose how users authenticate to this application. This setting applies to every application account." actions={<Link to="/my-passkeys" className="text-sm font-medium text-blue-700 underline">Manage my passkeys</Link>}>
     {error ? <div role="alert"><ErrorState title="Unable to update authentication settings" detail={error} onRetry={load} /></div> : null}
     {!policy ? !error ? <LoadingPanel label="Loading authentication settings…" /> : null : saved ? <DataPanel title="Authentication settings saved"><div role="status" className="space-y-4 p-5"><InlineAlert tone="green">The required sign-in method is now {choices.find((choice) => choice.value === policy.method)?.label.toLowerCase()}.</InlineAlert><p className="text-sm text-slate-600">Sign in again using an allowed method. Sessions using a method that is no longer allowed cannot access the application.</p><ActionButton variant="primary" onClick={() => dispatch(logout())}>Sign in again</ActionButton></div></DataPanel> : <form onSubmit={save} className="space-y-5">
       <DataPanel title="Allowed sign-in method" detail="The server enforces this policy for sign-in and existing sessions.">
@@ -52,7 +52,7 @@ export default function AuthenticationSettings() {
           <div className="flex items-center gap-3 text-sm text-slate-600">Current policy <Badge tone="blue">{choices.find((choice) => choice.value === policy.method)?.label}</Badge></div>
           <fieldset className="grid gap-3 lg:grid-cols-3"><legend className="sr-only">Authentication method</legend>
             {choices.map((choice) => <label key={choice.value} className={`cursor-pointer rounded-lg border p-4 ${method === choice.value ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-200' : 'border-slate-200'}`}>
-              <div className="flex items-center gap-2"><input type="radio" name="authentication-method" value={choice.value} checked={method === choice.value} onChange={() => setMethod(choice.value)} disabled={busy || (choice.value !== 'password' && !policy.passkey_available)} /><span className="text-sm font-semibold text-slate-900">{choice.label}</span></div>
+              <div className="flex items-center gap-2"><input type="radio" name="authentication-method" value={choice.value} checked={method === choice.value} onChange={() => setMethod(choice.value)} disabled={busy || (choice.value !== 'password' && !policy.passkey_available)} /><span className="text-sm font-medium text-slate-900">{choice.label}</span></div>
               <p className="mt-3 text-sm leading-6 text-slate-600">{choice.detail}</p>
             </label>)}
           </fieldset>
@@ -64,7 +64,7 @@ export default function AuthenticationSettings() {
       </DataPanel>
       <DataPanel title="Sign-in activity retention" detail="Controls how long users can view their successful sign-ins.">
         <div className="max-w-xl space-y-3 p-5">
-          <label htmlFor="activity-retention-days" className="block text-sm font-semibold text-slate-900">Keep activity for (days)</label>
+          <label htmlFor="activity-retention-days" className="block text-sm font-medium text-slate-900">Keep activity for (days)</label>
           <input id="activity-retention-days" type="number" min={1} max={365} required value={activityRetentionDays} onChange={(event) => setActivityRetentionDays(event.target.value)} disabled={busy} className="block w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
           <p className="text-sm text-slate-600">The default is 90 days. Users see browser and operating-system labels, never their raw IP address or a browser fingerprint.</p>
         </div>

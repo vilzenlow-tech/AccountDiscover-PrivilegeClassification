@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models.account import Account
 from app.models.asset import Asset
-from app.models.enums import ActivityStatus, EnabledStatus, PrivilegeClass
+from app.models.enums import ActivityStatus, EnabledStatus, PRIVILEGED_CLASSES, PrivilegeClass
 from app.services.account_context import domain_for_account, origin_for_account, schema_name_for_account
 from app.security import Principal, require_roles
 from app.services.activity import housekeeping_risk
@@ -21,16 +21,6 @@ router = APIRouter(prefix="/exports", tags=["exports"])
 
 # Safety cap: exports are paginated to avoid full-database exfiltration in one request.
 _EXPORT_MAX_ROWS = 50_000
-
-PRIVILEGED_CLASSES = [
-    PrivilegeClass.full_admin,
-    PrivilegeClass.admin_equivalent,
-    PrivilegeClass.operator_high_impact,
-    PrivilegeClass.delegated_admin,
-    PrivilegeClass.privileged_service,
-    PrivilegeClass.dormant_privileged,
-]
-
 
 def _accounts_to_rows(accounts: list[Account]) -> list[dict]:
     return [

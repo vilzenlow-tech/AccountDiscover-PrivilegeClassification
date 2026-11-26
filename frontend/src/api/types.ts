@@ -111,6 +111,7 @@ export interface ScanProfile {
   description: string | null
   platforms: Platform[]
   mode: 'safe' | 'deep'
+  probe_selection?: Record<string, unknown> | null
   target_scope?: Record<string, unknown>
   throttle_ms?: number
   credential_strategy?: string
@@ -122,7 +123,7 @@ export interface ScanProfile {
   updated_at: string
 }
 
-export interface ScanProfileRequest { name: string; description?: string | null; platforms: Platform[]; mode: 'safe' | 'deep'; target_scope: Record<string, unknown>; timeout_seconds: number; retry_count: number; concurrency_limit: number; throttle_ms: number; credential_strategy: string; collect_password_policy: boolean }
+export interface ScanProfileRequest { name: string; description?: string | null; platforms: Platform[]; mode: 'safe' | 'deep'; probe_selection?: Record<string, unknown> | null; target_scope: Record<string, unknown>; timeout_seconds: number; retry_count: number; concurrency_limit: number; throttle_ms: number; credential_strategy: string; collect_password_policy: boolean }
 
 export interface Connector {
   id: string
@@ -493,6 +494,8 @@ export interface ConnectorAgentJob {
   started_at: string | null
 }
 
+export type ConnectorAgentJobDispatchRequest = import('./agentScanTypes').AgentScanDispatch
+
 export interface ConnectorAgentHeartbeat {
   id: string
   received_at: string
@@ -547,4 +550,183 @@ export interface AppStatus {
   env: 'development' | 'test' | 'uat' | 'staging' | 'production'
   demo_mode: boolean
   collector_mode: 'mock' | 'live'
+}
+
+export type LifecycleEventType =
+  | 'baseline'
+  | 'created'
+  | 'disappeared'
+  | 'reappeared'
+  | 'renamed'
+
+export type EventDisposition =
+  | 'pending'
+  | 'not_applicable'
+  | 'not_reviewed_backfill'
+  | 'auto_suppressed'
+  | 'expected_provisioned'
+  | 'unauthorized_revoked'
+  | 'false_positive_rename'
+  | 'accepted_risk'
+
+export type HumanEventDisposition = Exclude<
+  EventDisposition,
+  'pending' | 'not_applicable' | 'not_reviewed_backfill' | 'auto_suppressed'
+>
+
+export type EventRisk = 'critical' | 'high' | 'medium' | 'low'
+
+export type AuthSource = 'local' | 'ad' | 'ldap' | 'db_native' | 'os_integrated' | 'unknown'
+
+export type PrincipalType =
+  | 'human'
+  | 'service'
+  | 'shared'
+  | 'built_in'
+  | 'system'
+  | 'application'
+  | 'unknown'
+
+export type EnabledStatus = 'enabled' | 'disabled' | 'locked' | 'expired' | 'unknown'
+
+export type LifecycleEvent = {
+  id: string
+  account_id: string | null
+  asset_id: string | null
+  asset_id_at_event: string
+  asset_hostname_at_event: string
+  asset_ip_address_at_event: string | null
+  account_name: string
+  previous_account_name: string | null
+  auth_source: AuthSource
+  platform: Platform
+  native_id: string | null
+  event_type: LifecycleEventType
+  detected_at: string
+  job_id: string | null
+  job_target_id: string | null
+  connector_agent_job_id: string | null
+  connector_agent_result_id: string | null
+  privilege_classification_at_event: PrivilegeClass
+  is_privileged_at_event: boolean
+  principal_type_at_event: PrincipalType
+  enabled_status_at_event: EnabledStatus
+  asset_criticality_at_event: string | null
+  asset_environment_at_event: string | null
+  risk_at_event: EventRisk
+  collection_mode: string | null
+  disposition: EventDisposition
+  disposition_at: string | null
+  disposition_by: string | null
+  disposition_note: string | null
+  ticket_reference: string | null
+  suppressed_by_rule_id: string | null
+}
+
+export type LifecycleCoverage = {
+  as_of: string
+  basis: 'latest_eligible_account_enumeration_freshness'
+  basis_definition: string
+  sla_days: number
+  assets_total: number
+  assets_in_sla: number
+  assets_stale: number
+  assets_never_scanned: number
+  coverage_pct: number
+  stale_asset_ids: string[]
+}
+
+export type ScheduleCoverage = {
+  assets_total: number
+  assets_scheduled: number
+  assets_unscheduled: number
+  enabled_schedule_count: number
+  unscheduled_asset_ids: string[]
+  detection_mode: 'no_assets' | 'manual_only' | 'partial' | 'automatic'
+}
+
+export type LifecycleTimeseriesPoint = {
+  date: string
+  normal: number
+  privileged: number
+}
+
+export type LifecycleScope = 'os' | 'db'
+
+export type LifecycleMetrics = {
+  window_days: number
+  totals: {
+    created: number
+    created_privileged: number
+    created_normal: number
+    disappeared: number
+    renamed: number
+    pending: number
+    pending_privileged: number
+  }
+  by_risk: Record<EventRisk, number>
+  by_scope: Record<LifecycleScope, { created: number; privileged: number }>
+  by_platform: Array<{ platform: Platform; created: number; privileged: number }>
+  timeseries: LifecycleTimeseriesPoint[]
+  coverage: LifecycleCoverage
+}
+
+export type LifecycleEventFilters = {
+  event_type?: LifecycleEventType
+  is_privileged?: boolean
+  risk?: EventRisk
+  disposition?: EventDisposition
+  scope?: LifecycleScope
+  platform?: Platform
+  asset_id?: string
+  date_from?: string
+  date_to?: string
+  collection_mode?: 'live' | 'mock'
+  limit?: number
+  offset?: number
+}
+
+export type DispositionRequest = {
+  disposition: HumanEventDisposition
+  note?: string | null
+  ticket_reference?: string | null
+}
+
+export type ExpectedAccountScope = 'global' | 'platform' | 'asset' | 'asset_group' | 'tag'
+
+export type ExpectedAccountRule = {
+  id: string
+  name: string
+  description: string | null
+  scope: ExpectedAccountScope
+  target: Record<string, unknown>
+  account_name_glob: string
+  match_principal_types: PrincipalType[] | null
+  approved_by: string
+  approved_at: string
+  expires_at: string | null
+  active: boolean
+}
+
+type ExpectedAccountRuleCreateBase = {
+  name: string
+  description?: string | null
+  account_name_glob: string
+  match_principal_types?: PrincipalType[] | null
+  approved_by: string
+  expires_at?: string | null
+}
+
+export type ExpectedAccountRuleCreate = ExpectedAccountRuleCreateBase & (
+  | { scope?: 'global'; target?: Record<string, never> }
+  | { scope: 'platform'; target: { platform: Platform } }
+  | { scope: 'asset'; target: { asset_id: string } }
+  | { scope: 'asset_group'; target: { asset_ids: [string, ...string[]] } }
+  | { scope: 'tag'; target: { key: string; value: string } }
+)
+
+export type ExpectedAccountFilters = {
+  active?: boolean
+  limit?: number
+  offset?: number
 }

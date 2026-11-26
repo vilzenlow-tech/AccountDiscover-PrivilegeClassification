@@ -14,12 +14,12 @@ import {
 } from '../../components/ui'
 
 type Tab = 'profile' | 'scan-profiles' | 'schedules'
-type ProfileForm = { id?: string; name: string; description: string; platforms: Platform[]; mode: 'safe' | 'deep'; timeout_seconds: string; retry_count: string; concurrency_limit: string; collect_password_policy: boolean }
+type ProfileForm = { id?: string; name: string; description: string; platforms: Platform[]; mode: 'safe' | 'deep'; probe_selection: Record<string, unknown> | null; timeout_seconds: string; retry_count: string; concurrency_limit: string; collect_password_policy: boolean }
 type ScheduleForm = { id?: string; name: string; description: string; run_date: string; run_time: string; profile_id: string; all_enabled: boolean; enabled: boolean; requires_approval: boolean }
 type PasswordForm = { currentPassword: string; newPassword: string; confirmPassword: string }
 
 const PLATFORMS: Platform[] = ['rhel', 'centos', 'ubuntu', 'sles', 'solaris', 'aix', 'hpux', 'windows', 'mysql', 'mssql', 'mongodb', 'oracle_db', 'postgresql', 'redis']
-const emptyProfile: ProfileForm = { name: '', description: '', platforms: [], mode: 'safe', timeout_seconds: '300', retry_count: '1', concurrency_limit: '10', collect_password_policy: false }
+const emptyProfile: ProfileForm = { name: '', description: '', platforms: [], mode: 'safe', probe_selection: null, timeout_seconds: '300', retry_count: '1', concurrency_limit: '10', collect_password_policy: false }
 const emptySchedule: ScheduleForm = { name: '', description: '', run_date: '', run_time: '02:00', profile_id: '', all_enabled: true, enabled: true, requires_approval: false }
 const fmt = (ts: string | null) => ts ? new Date(ts).toLocaleString() : '—'
 const cronToDateTime = (cron: string) => {
@@ -36,6 +36,46 @@ const describeCron = (cron: string) => {
   const [minute = '0', hour = '2', day = '*', month = '*'] = cron.split(/\s+/)
   const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
   return day === '*' || month === '*' ? `Daily at ${time}` : `${day.padStart(2, '0')}/${month.padStart(2, '0')} at ${time}`
+}
+
+function copyProbeSelection(
+  selection: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  return selection == null
+    ? null
+    : JSON.parse(JSON.stringify(selection)) as Record<string, unknown>
+}
+
+export function profileFormFrom(profile: ScanProfile): ProfileForm {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description ?? '',
+    platforms: [...profile.platforms],
+    mode: profile.mode,
+    probe_selection: copyProbeSelection(profile.probe_selection),
+    timeout_seconds: String(profile.timeout_seconds),
+    retry_count: String(profile.retry_count),
+    concurrency_limit: String(profile.concurrency_limit),
+    collect_password_policy: profile.collect_password_policy,
+  }
+}
+
+export function profileRequestFrom(form: ProfileForm): ScanProfileRequest {
+  return {
+    name: form.name.trim(),
+    description: form.description || null,
+    platforms: form.platforms,
+    mode: form.mode,
+    probe_selection: copyProbeSelection(form.probe_selection),
+    target_scope: { all_enabled: true },
+    timeout_seconds: Number(form.timeout_seconds),
+    retry_count: Number(form.retry_count),
+    concurrency_limit: Number(form.concurrency_limit),
+    throttle_ms: 0,
+    credential_strategy: 'asset',
+    collect_password_policy: form.collect_password_policy,
+  }
 }
 
 export default function Settings() {
@@ -88,10 +128,10 @@ export default function Settings() {
 
   function editProfile(p: ScanProfile) {
     setError(null); setMessage(null)
-    setProfileForm({ id: p.id, name: p.name, description: p.description ?? '', platforms: p.platforms, mode: p.mode, timeout_seconds: String(p.timeout_seconds), retry_count: String(p.retry_count), concurrency_limit: String(p.concurrency_limit), collect_password_policy: p.collect_password_policy })
+    setProfileForm(profileFormFrom(p))
   }
   function profileBody(f: ProfileForm): ScanProfileRequest {
-    return { name: f.name.trim(), description: f.description || null, platforms: f.platforms, mode: f.mode, target_scope: { all_enabled: true }, timeout_seconds: Number(f.timeout_seconds), retry_count: Number(f.retry_count), concurrency_limit: Number(f.concurrency_limit), throttle_ms: 0, credential_strategy: 'asset', collect_password_policy: f.collect_password_policy }
+    return profileRequestFrom(f)
   }
   async function saveProfile() {
     if (!profileForm?.name.trim()) return setError('Profile name is required.')
@@ -146,7 +186,7 @@ export default function Settings() {
 
   return (
     <PageFrame eyebrow="Administration" title="Settings" subtitle="Account profile, scan profiles, and scheduled discovery.">
-      <div className="flex flex-wrap gap-2">{(['profile', 'scan-profiles', 'schedules'] as Tab[]).map((t) => <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-semibold capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t.replace('-', ' ')}</button>)}</div>
+      <div className="flex flex-wrap gap-2">{(['profile', 'scan-profiles', 'schedules'] as Tab[]).map((t) => <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-medium capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t.replace('-', ' ')}</button>)}</div>
       {message && <InlineAlert tone="green">{message}</InlineAlert>}
       {error && <InlineAlert tone="red">{error}</InlineAlert>}
 
@@ -183,11 +223,11 @@ export default function Settings() {
                 </div>
 
                 <aside className="rounded-md border border-slate-200 bg-slate-50 p-4">
-                  <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Password standard</div>
+                  <div className="text-xs font-medium text-slate-500">Password standard</div>
                   <ul className="mt-3 space-y-2">
                     {passwordRules.map((rule) => (
                       <li key={rule.label} className="flex items-start gap-2 text-sm text-slate-700">
-                        <span className={cx('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold', rule.met ? 'bg-emerald-600 text-white' : 'bg-white text-slate-400 ring-1 ring-slate-300')}>
+                        <span className={cx('mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-medium', rule.met ? 'bg-emerald-600 text-white' : 'bg-white text-slate-400 ring-1 ring-slate-300')}>
                           {rule.met ? '✓' : '•'}
                         </span>
                         <span>{rule.label}</span>
@@ -253,5 +293,5 @@ function RowActions({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => 
 }
 
 function Item({ k, v }: { k: string; v?: string | null }) {
-  return <div className="grid gap-2 px-4 py-3 sm:grid-cols-[150px_minmax(0,1fr)]"><dt className="text-xs font-semibold uppercase tracking-wide text-slate-500">{k}</dt><dd className="break-words font-medium text-slate-900">{v || '—'}</dd></div>
+  return <div className="grid gap-2 px-4 py-3 sm:grid-cols-[150px_minmax(0,1fr)]"><dt className="text-xs font-medium text-slate-500">{k}</dt><dd className="break-words font-medium text-slate-900">{v || '—'}</dd></div>
 }

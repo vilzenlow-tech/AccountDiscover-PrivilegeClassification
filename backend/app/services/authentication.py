@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import ipaddress
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
@@ -164,8 +165,10 @@ def consume_challenge(db: Session, challenge_id, purpose: str, user_id=None):
     raise HTTPException(400, "Ceremony expired or already used. Please try again.")
 
 
-def throttle_login_options(db: Session, client_ip: str) -> None:
-    """Shared atomic per-peer minute budget, including unknown accounts.
+def throttle_sign_in(db: Session, client_ip: str, scope: Literal["passkey", "password"]) -> None:
+    """Atomic per-peer minute budget for one sign-in method, including unknown accounts.
+
+    Each scope has its own budget, so spending one never blocks the other.
 
     HMAC keys avoid retaining raw client addresses; trusted proxy processing is
     the ASGI server's responsibility. Never trust a submitted forwarding header.
@@ -176,7 +179,7 @@ def throttle_login_options(db: Session, client_ip: str) -> None:
     now = datetime.now(UTC)
     settings = get_settings()
     window = int(now.timestamp()) // 60
-    key = hmac.new(settings.secret_key.encode(), f"passkey:{client_ip}:{window}".encode(), hashlib.sha256).hexdigest()
+    key = hmac.new(settings.secret_key.encode(), f"{scope}:{client_ip}:{window}".encode(), hashlib.sha256).hexdigest()
     db.execute(delete(AuthenticationRateLimit).where(AuthenticationRateLimit.expires_at <= now))
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     db.execute(insert(AuthenticationRateLimit).values(key=key, attempts=0,

@@ -133,6 +133,13 @@ class Account(Base):
         index=True,
     )
 
+    # Platform-native stable identifier, enabling supported rename detection.
+    native_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    # Accounts are retained after removal; this distinguishes current absence.
+    lifecycle_state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="present", server_default="present", index=True
+    )
+
     owner: Mapped[str | None] = mapped_column(String(255), nullable=True)
     evidence_summary: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     raw_evidence_refs: Mapped[list | None] = mapped_column(JSONB, nullable=True)

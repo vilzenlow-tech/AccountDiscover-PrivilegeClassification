@@ -107,14 +107,14 @@ export default function AssetDetail() {
 }
 
 function Item({ k, v }: { k: string; v?: string | null }) {
-  return <div><dt className="text-xs uppercase tracking-wide text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || '—'}</dd></div>
+  return <div><dt className="text-xs text-slate-500">{k}</dt><dd className="mt-0.5 font-medium text-slate-900">{v || '—'}</dd></div>
 }
 
 function Control({ label, value, weak }: { label: string; value: string; weak?: boolean | null }) {
   return (
     <div>
-      <dt className="text-xs uppercase tracking-wide text-slate-500">{label}</dt>
-      <dd className={cx('mt-0.5 font-semibold', weak ? 'text-red-700' : 'text-slate-900')}>{value}{weak ? ' ⚠' : ''}</dd>
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className={cx('mt-0.5 font-medium', weak ? 'text-red-700' : 'text-slate-900')}>{value}{weak ? ' ⚠' : ''}</dd>
     </div>
   )
 }

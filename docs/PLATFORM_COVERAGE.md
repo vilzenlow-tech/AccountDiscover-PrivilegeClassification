@@ -1,29 +1,29 @@
 # Platform Coverage Guide
 
-Version date: 2026-06-28
+Version date: 2026-09-27
 
-## Coverage Status Terms
+## Coverage status
 
-- Implemented backend collector: registered in `backend/app/collectors`.
-- Live collector: code opens a real SSH, WinRM, or database connection.
-- Mock collector: deterministic fixture for development/test.
-- Agent collector: implemented in standalone `connector-agent`.
+Implementation and actual-server verification are separate. The Excel verification
+workbook records live results; passing automated tests alone does not certify a platform.
 
-## Summary
+| Platform | Bundled agent mode | Remaining limits |
+|---|---|---|
+| Windows Server/Desktop | WinRM | V2 entitlements conservatively partial where the legacy scanner cannot prove all group/rights queries succeeded; full policy coverage requires further work. |
+| RHEL, CentOS/Rocky/AlmaLinux, Ubuntu, SLES | Local on matching Linux host; SSH gateway | Basic passwd/group discovery; full requires privileged shadow, sudoers, activity and policy evidence. |
+| Solaris, AIX, HP-UX | SSH gateway | Native local runtime not certified; full aging/trusted-system coverage partial. |
+| Oracle | Native database protocol | Optional oracledb thin driver; users, system/role/object grants and profiles require DBA view access. |
+| MSSQL | Native database protocol | Optional pymssql; inaccessible databases or policy metadata produce partial results. |
+| MySQL/MariaDB | Native database protocol | Optional PyMySQL; grant/policy visibility depends on version and permissions. |
+| MongoDB | Native database protocol | Optional pymongo; users/roles depend on authorization and inheritance visibility. |
+| PostgreSQL | Native database protocol | Optional psycopg; password policy collection unavailable. |
+| Redis | Native database protocol | Optional redis driver; ACL evidence supported; password policy collection unavailable. |
 
-| Platform | Backend support | Agent support | Notes |
-|---|---|---|---|
-| Windows Server | Implemented via `windows` | Implemented | Server selector depends on asset tags. |
-| Windows Desktop | Implemented via `windows` | Implemented | Desktop selector depends on asset tags. |
-| RHEL | Implemented | Placeholder only | SSH live collector and PAM policy support. |
-| Solaris | Implemented | Placeholder only | SSH live collector with Solaris RBAC evidence. |
-| AIX | Implemented | Placeholder only | SSH live collector with AIX RBAC evidence. |
-| Oracle | Implemented as `oracle_db` | Placeholder only | Uses python-oracledb thin mode. |
-| MSSQL | Implemented | Placeholder only | Uses pymssql/TDS. |
-| MySQL | Implemented | Placeholder only | Uses PyMySQL. |
-| MongoDB | Implemented | Placeholder only | Uses pymongo. |
-
-Backend also supports CentOS, Ubuntu, SLES, HP-UX, PostgreSQL, and Redis, although these were not in the requested platform list.
+Agent 2.0 bundles the shared discovery core with optional database and OS modules.
+The console gates dispatch using installed capabilities. Credentials are resolved
+for a bound active job; they are not embedded in v2 job payloads. Agent SSH requires
+a pinned host fingerprint. Existing central SSH scans retain their TOFU behavior.
+Missing evidence stays partial/unavailable; no mock result replaces a live failure.
 
 ## Windows Server/Desktop
 

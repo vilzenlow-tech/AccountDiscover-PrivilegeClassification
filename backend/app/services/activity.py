@@ -8,16 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.config import get_settings
-from app.models.enums import ActivityStatus, PrivilegeClass
-
-PRIVILEGED_CLASSES = {
-    PrivilegeClass.full_admin,
-    PrivilegeClass.admin_equivalent,
-    PrivilegeClass.operator_high_impact,
-    PrivilegeClass.delegated_admin,
-    PrivilegeClass.privileged_service,
-    PrivilegeClass.dormant_privileged,
-}
+from app.models.enums import ActivityStatus, PRIVILEGED_CLASSES, PrivilegeClass
 
 
 def compute_activity_status(

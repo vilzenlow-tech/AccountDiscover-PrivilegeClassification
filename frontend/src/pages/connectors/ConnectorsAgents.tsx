@@ -1,23 +1,22 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  useAgentActionMutation, useCreateConnectorAgentMutation, useCreateConnectorMutation, useCreateCredentialMutation, useCreateEnrollmentTokenMutation,
+  useAgentActionMutation, useCreateConnectorAgentMutation, useCreateConnectorMutation, useCreateEnrollmentTokenMutation,
   useDeleteConnectorMutation, useGetAssetsQuery, useGetConnectorAgentsQuery, useGetConnectorsQuery,
   useGetCredentialsQuery, useTestConnectionMutation, useUpdateConnectorMutation, useUpdateCredentialMutation,
 } from '../../api/apiSlice'
 import type { Connector, ConnectorAgent, Credential } from '../../api/types'
 import { useCan } from '../../app/rbac'
+import CredentialForm from './CredentialForm'
+import { DrawerActions, SideDrawer } from './SideDrawer'
 import {
   ActionButton, DataPanel, DataTable, ErrorState, Field, InlineAlert, LoadingPanel,
   MetricTile, NativeSelect, PageFrame, StatusBadge, TextInput, apiErrorMessage, cx, type Column,
 } from '../../components/ui'
 
 const CONNECTOR_KINDS = ['ssh', 'winrm', 'wmi', 'mysql', 'mssql', 'mongodb', 'oracle', 'postgresql', 'redis']
-const AUTH_METHODS = ['password', 'key', 'token', 'cert']
 
 type Tab = 'connectors' | 'agents' | 'credentials'
-type CredForm = { id?: string; name: string; description: string; vault_backend: string; vault_ref: string; username: string; auth_method: string; rotation_policy_days: string; is_active: boolean; secret_material: string }
-const emptyCred: CredForm = { name: '', description: '', vault_backend: 'local', vault_ref: 'local/', username: '', auth_method: 'password', rotation_policy_days: '', is_active: true, secret_material: '' }
 function fmt(ts: string | null) { return ts ? new Date(ts).toLocaleString() : '—' }
 function ago(ts: string | null): string {
   if (!ts) return 'never'
@@ -47,7 +46,8 @@ export default function ConnectorsAgents() {
   const [connectorSearch, setConnectorSearch] = useState('')
   const [showCreate, setShowCreate] = useState(false)
   const [newConn, setNewConn] = useState({ name: '', kind: 'ssh', default_port: '', credential_id: '' })
-  const [credForm, setCredForm] = useState<CredForm | null>(null)
+  // null = form closed; { initial: null } = new credential; { initial } = editing that credential
+  const [credForm, setCredForm] = useState<{ initial: Credential | null } | null>(null)
   const [agentForm, setAgentForm] = useState({ name: '', description: '', site: '', location: '', environment: '' })
   const [showEnroll, setShowEnroll] = useState(false)
   const [enroll, setEnroll] = useState({ expected_hostname: '', expected_site: '', expected_environment: '', auto_approve: false })
@@ -61,7 +61,6 @@ export default function ConnectorsAgents() {
   const [testConnection, testState] = useTestConnectionMutation()
   const [agentAction, agentActionState] = useAgentActionMutation()
   const [createConnector, createState] = useCreateConnectorMutation()
-  const [createCredential, createCredState] = useCreateCredentialMutation()
   const [createAgent, createAgentState] = useCreateConnectorAgentMutation()
   const [deleteConnector] = useDeleteConnectorMutation()
   const [createEnrollmentToken, enrollState] = useCreateEnrollmentTokenMutation()
@@ -248,7 +247,7 @@ export default function ConnectorsAgents() {
       key: 'actions', header: 'Actions', render: (c: Credential) => (
         <div className="flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
           <ActionButton variant="secondary" onClick={() => editCredential(c)}>Edit</ActionButton>
-          <ActionButton variant="secondary" onClick={() => { setRestoreId(c.id); setSecret(''); setMessage(null) }}>Restore secret</ActionButton>
+          {c.vault_backend !== 'hashicorp' && <ActionButton variant="secondary" onClick={() => { setRestoreId(c.id); setSecret(''); setMessage(null) }}>Restore secret</ActionButton>}
         </div>
       ),
     } as Column<Credential>] : []),
@@ -261,44 +260,8 @@ export default function ConnectorsAgents() {
   const selectedCredential = credentialsQ.data?.items.find((c) => c.id === restoreId) ?? null
 
   function editCredential(c: Credential) {
-    setCredForm({
-      id: c.id,
-      name: c.name,
-      description: c.description ?? '',
-      vault_backend: c.vault_backend,
-      vault_ref: c.vault_ref,
-      username: c.username,
-      auth_method: c.auth_method,
-      rotation_policy_days: c.rotation_policy_days != null ? String(c.rotation_policy_days) : '',
-      is_active: c.is_active,
-      secret_material: '',
-    })
+    setCredForm({ initial: c })
     setMessage(null)
-  }
-  function credBody(form: CredForm) {
-    return {
-      name: form.name.trim(),
-      description: form.description.trim() || null,
-      vault_backend: form.vault_backend,
-      vault_ref: form.vault_ref.trim(),
-      username: form.username.trim(),
-      auth_method: form.auth_method,
-      rotation_policy_days: form.rotation_policy_days ? Number(form.rotation_policy_days) : null,
-      is_active: form.is_active,
-      secret_material: form.secret_material || null,
-    }
-  }
-  async function saveCredential() {
-    if (!credForm?.name.trim() || !credForm.vault_ref.trim()) return
-    setActionError(null)
-    try {
-      if (credForm.id) await updateCredential({ id: credForm.id, body: credBody(credForm) }).unwrap()
-      else await createCredential(credBody(credForm)).unwrap()
-      setCredForm(null)
-      setMessage(`Credential ${credForm.id ? 'updated' : 'created'}.`)
-    } catch (err) {
-      setActionError(apiErrorMessage(err))
-    }
   }
 
   async function restoreSecret() {
@@ -325,12 +288,12 @@ export default function ConnectorsAgents() {
   return (
     <PageFrame
       eyebrow="Collection infrastructure"
-      title="Connectors / Agents"
+      title="Connectors and agents"
       subtitle="Collection paths and remote agents used to reach segmented estates. Status is backend-driven."
     >
       <div className="flex flex-wrap gap-2">
         {(['connectors', 'agents', 'credentials'] as Tab[]).map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-semibold capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t}</button>
+          <button key={t} onClick={() => setTab(t)} className={cx('rounded-md border px-3 py-1.5 text-sm font-medium capitalize', tab === t ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}>{t}</button>
         ))}
       </div>
       {message ? <InlineAlert tone="green">{message}</InlineAlert> : null}
@@ -361,7 +324,7 @@ export default function ConnectorsAgents() {
             )}
             <DataPanel title="Connectors" detail={`${connectorsQ.data?.total ?? 0} connector(s)`}>
               <div className="border-b border-slate-200 bg-slate-50/70 p-3">
-                <TextInput value={connectorSearch} onChange={(e) => setConnectorSearch(e.target.value)} placeholder="Search connectors by name, kind, port, or credential…" />
+                <TextInput value={connectorSearch} onChange={(e) => setConnectorSearch(e.target.value)} placeholder="Search connectors" />
                 <div className="mt-2 text-xs text-slate-500">{connectorRows.length} visible · actions open in a fixed side drawer</div>
               </div>
               <DataTable columns={connectorCols} rows={connectorRows} getRowKey={(c) => c.id} empty="No connectors match this search." minWidth={820} />
@@ -373,7 +336,7 @@ export default function ConnectorsAgents() {
       {linkConnector && (
         <SideDrawer title="Link credential" subtitle={linkConnector.name} onClose={() => setLinkId(null)}>
           <Field label="Search credentials" hint="Search by name, username, vault reference, or auth method.">
-            <TextInput value={credentialSearch} onChange={(e) => setCredentialSearch(e.target.value)} placeholder="Find credential…" autoFocus />
+            <TextInput value={credentialSearch} onChange={(e) => setCredentialSearch(e.target.value)} placeholder="Find credential" autoFocus />
           </Field>
           <div className="mt-4 max-h-[42vh] overflow-y-auto rounded-lg border border-slate-200">
             <button type="button" onClick={() => setLinkCredId('')} className={cx('flex w-full items-center justify-between border-b border-slate-100 px-3 py-2 text-left text-sm', !linkCredId && 'bg-blue-50 text-blue-700')}>
@@ -397,7 +360,7 @@ export default function ConnectorsAgents() {
       {testConnector && (
         <SideDrawer title="Test connection" subtitle={testConnector.name} onClose={() => { setTestId(null); testState.reset() }}>
           <Field label="Search target assets" hint={testAssets.length ? 'Showing assets linked to this connector.' : 'No assets are linked to this connector, so all assets are available.'}>
-            <TextInput value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)} placeholder="Find asset by host, IP, platform, owner…" autoFocus />
+            <TextInput value={assetSearch} onChange={(e) => setAssetSearch(e.target.value)} placeholder="Find asset" autoFocus />
           </Field>
           <div className="mt-4 max-h-[42vh] overflow-y-auto rounded-lg border border-slate-200">
             {assetMatches.map((a) => (
@@ -488,26 +451,16 @@ export default function ConnectorsAgents() {
             </InlineAlert>
             {can('credential:manage') && (
               <div className="flex justify-end">
-                <ActionButton variant="primary" onClick={() => setCredForm({ ...emptyCred })}>New credential</ActionButton>
+                <ActionButton variant="primary" onClick={() => setCredForm({ initial: null })}>New credential</ActionButton>
               </div>
             )}
             {credForm && (
-              <DataPanel title={credForm.id ? `Edit credential · ${credForm.name}` : 'Create credential'} detail="Credential metadata plus optional write-only secret material.">
-                <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-4">
-                  <Field label="Name" required><TextInput value={credForm.name} onChange={(e) => setCredForm({ ...credForm, name: e.target.value })} placeholder="Windows Domain" /></Field>
-                  <Field label="Username"><TextInput value={credForm.username} onChange={(e) => setCredForm({ ...credForm, username: e.target.value })} placeholder="DEMO\\scanner" /></Field>
-                  <Field label="Vault ref" required><TextInput value={credForm.vault_ref} onChange={(e) => setCredForm({ ...credForm, vault_ref: e.target.value })} placeholder="local/windows-domain" /></Field>
-                  <Field label="Auth method"><NativeSelect value={credForm.auth_method} options={AUTH_METHODS.map((m) => ({ value: m, label: m }))} onChange={(v) => setCredForm({ ...credForm, auth_method: v })} /></Field>
-                  <Field label="Rotation days"><TextInput type="number" value={credForm.rotation_policy_days} onChange={(e) => setCredForm({ ...credForm, rotation_policy_days: e.target.value })} placeholder="90" /></Field>
-                  <Field label="Description"><TextInput value={credForm.description} onChange={(e) => setCredForm({ ...credForm, description: e.target.value })} /></Field>
-                  <Field label="Secret material" hint={credForm.id ? 'Leave blank to keep existing secret.' : 'Optional, but needed before credentialed scans.'}><TextInput type="password" value={credForm.secret_material} onChange={(e) => setCredForm({ ...credForm, secret_material: e.target.value })} autoComplete="new-password" /></Field>
-                  <Field label="Status"><label className="flex h-10 items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={credForm.is_active} onChange={(e) => setCredForm({ ...credForm, is_active: e.target.checked })} />Active</label></Field>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 px-4 py-3">
-                  <ActionButton variant="primary" disabled={!credForm.name.trim() || !credForm.vault_ref.trim() || createCredState.isLoading || updateState.isLoading} onClick={saveCredential}>{credForm.id ? 'Save credential' : 'Create credential'}</ActionButton>
-                  <ActionButton variant="ghost" onClick={() => setCredForm(null)}>Cancel</ActionButton>
-                </div>
-              </DataPanel>
+              <CredentialForm
+                key={credForm.initial?.id ?? 'new'}
+                initial={credForm.initial}
+                onDone={(m) => { setCredForm(null); setMessage(m) }}
+                onCancel={() => setCredForm(null)}
+              />
             )}
             <DataPanel title="Credentials" detail={`${credentialsQ.data?.total ?? 0} credential(s) · secret values are write-only and never displayed`}>
               <DataTable columns={credentialCols} rows={credentialsQ.data?.items ?? []} getRowKey={(c) => c.id} empty="No credentials configured." minWidth={980} />
@@ -539,27 +492,4 @@ export default function ConnectorsAgents() {
       )}
     </PageFrame>
   )
-}
-
-function SideDrawer({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: React.ReactNode }) {
-  return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/30 backdrop-blur-[1px]">
-      <aside className="flex h-full w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl">
-        <div className="border-b border-slate-200 px-5 py-4">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide text-blue-700">{title}</div>
-              <h2 className="mt-1 text-lg font-semibold text-slate-950">{subtitle}</h2>
-            </div>
-            <button className="rounded-md px-2 py-1 text-sm font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900" onClick={onClose}>Close</button>
-          </div>
-        </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
-      </aside>
-    </div>
-  )
-}
-
-function DrawerActions({ children }: { children: React.ReactNode }) {
-  return <div className="sticky bottom-0 mt-4 flex gap-2 border-t border-slate-200 bg-white/95 py-4 backdrop-blur">{children}</div>
 }
