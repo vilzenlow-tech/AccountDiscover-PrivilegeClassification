@@ -16,9 +16,9 @@ vi.mock('../../api/apiSlice', () => ({
 }))
 
 const HINT = 'Format vault://mount/path#key — the secret stays in Vault'
-const PLACEHOLDER = 'vault://secret/adpct/<name>#password'
+const PLACEHOLDER = 'vault://secret/adpct/credentials/<name>#password'
 const stored = {
-  id: 'c1', name: 'Domain', description: null, vault_backend: 'hashicorp', vault_ref: 'vault://secret/adpct/domain#password',
+  id: 'c1', name: 'Domain', description: null, vault_backend: 'hashicorp', vault_ref: 'vault://secret/adpct/credentials/domain#password',
   username: 'svc', auth_method: 'password', rotation_policy_days: null, last_rotated_at: null, rotation_overdue: false,
   is_active: true, created_at: '', updated_at: '',
 }
@@ -77,12 +77,12 @@ describe('credential form vault backend', () => {
     const onDone = vi.fn()
     render(<CredentialForm initial={null} onDone={onDone} onCancel={vi.fn()} />)
     await userEvent.type(screen.getByLabelText(/^Name/), 'Domain')
-    await userEvent.type(screen.getByPlaceholderText(PLACEHOLDER), 'vault://secret/adpct/domain#password')
+    await userEvent.type(screen.getByPlaceholderText(PLACEHOLDER), 'vault://secret/adpct/credentials/domain#password')
     await userEvent.click(screen.getByRole('button', { name: 'Create credential' }))
     expect(mocks.create).toHaveBeenCalledTimes(1)
     const body = (mocks.create.mock.calls[0] as unknown[])[0] as Record<string, unknown>
     expect(body.vault_backend).toBe('hashicorp')
-    expect(body.vault_ref).toBe('vault://secret/adpct/domain#password')
+    expect(body.vault_ref).toBe('vault://secret/adpct/credentials/domain#password')
     expect('secret_material' in body).toBe(false)
     expect(onDone).toHaveBeenCalledWith('Credential created.')
   })

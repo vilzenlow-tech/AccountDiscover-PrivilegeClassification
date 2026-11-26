@@ -21,9 +21,10 @@ from app.models.enums import ConnectorKind, VaultBackend
 class Credential(Base):
     """Credential reference.
 
-    `vault_ref` is an opaque pointer (e.g. `cyberark://safe/account` or
-    `vault://kv/data/adpct/windows-prod`). The actual secret is resolved at
-    runtime via the credential vault service.
+    `vault_ref` is an opaque pointer (e.g. `local/windows-prod` or, for
+    HashiCorp KV v2, `vault://secret/adpct/credentials/windows-prod#password`,
+    without the `data/` segment). The actual secret is resolved at runtime via
+    the credential vault service.
     """
 
     __tablename__ = "credentials"

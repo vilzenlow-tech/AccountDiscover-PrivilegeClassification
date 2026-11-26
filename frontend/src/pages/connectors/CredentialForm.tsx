@@ -9,7 +9,8 @@ const BACKENDS = [
   { value: 'hashicorp', label: 'HashiCorp Vault' },
 ]
 const HASHICORP_HINT = 'Format vault://mount/path#key — the secret stays in Vault'
-const HASHICORP_PLACEHOLDER = 'vault://secret/adpct/<name>#password'
+// Under the prefix the runbook's AppRole policy grants (secret/data/adpct/credentials/*).
+const HASHICORP_PLACEHOLDER = 'vault://secret/adpct/credentials/<name>#password'
 const LOCAL_PLACEHOLDER = 'local/windows-domain'
 
 type Draft = {
